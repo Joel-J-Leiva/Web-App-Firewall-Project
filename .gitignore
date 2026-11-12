@@ -1,5 +1,5 @@
 # ==============================================================================
-# Git Ignore Rules - WAF & SOC Security Lab
+# Git Ignore Rules - WAF, Honeypot, UBA Engine & SOC Security Lab
 # ==============================================================================
 
 # Local Environment & Secrets
@@ -8,15 +8,17 @@
 .env.local
 !.env.example
 
-# Cryptographic Keys and TLS Certificates
+# Cryptographic Keys, TLS Certificates & PKCS#12 Bundles
 waf/certs/*
 !waf/certs/.gitkeep
 *.key
 *.crt
 *.pem
 *.csr
+*.p12
+*.pfx
 
-# WAF Audit and Execution Logs
+# WAF Audit, Nginx UBA, and Honeypot Logs
 waf/logs/
 *.log
 

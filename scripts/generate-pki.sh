@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# TLS Certificate & Cryptographic Token Generator
-# Component: Perimeter WAF Lab (ModSecurity TLS Termination)
+# Local PKI & Mutual TLS (mTLS) Certificate Generator
+# Component: Perimeter WAF Lab (ModSecurity TLS Termination & Zero-Trust mTLS)
 # ==============================================================================
-# Generates a private Root CA and issues a server certificate with dynamic SANs
-# for the Raspberry Pi WAF. Also generates a 64-char hex ORIGIN_SHARED_SECRET.
+# Generates:
+#   1. Local Root Certificate Authority (CA)
+#   2. Server TLS Certificate with Subject Alternative Names (SANs)
+#   3. Client mTLS Certificate & PKCS#12 bundle for SOC Analyst authentication
+#   4. Cryptographic 64-character ORIGIN_SHARED_SECRET token
 # ==============================================================================
 
 set -euo pipefail
@@ -23,10 +26,10 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 CERTS_DIR="${REPO_ROOT}/waf/certs"
 
 echo -e "${CYAN}${BOLD}================================================================${NC}"
-echo -e "${CYAN}${BOLD}       Perimeter WAF TLS & Origin Secret Provisioning Tool      ${NC}"
+echo -e "${CYAN}${BOLD}     Local PKI & Zero-Trust mTLS Certificate Generator Tool     ${NC}"
 echo -e "${CYAN}${BOLD}================================================================${NC}"
 
-# 1. Verify OpenSSL is available
+# 1. Verify OpenSSL
 if ! command -v openssl >/dev/null 2>&1; then
     echo -e "${RED}[ERROR] 'openssl' command is required but not installed.${NC}"
     exit 1
@@ -45,22 +48,24 @@ if [[ ! -f "${ENV_FILE}" ]]; then
     fi
 fi
 
-# Extract or fallback WAF_IP
+# Extract variables from .env
 WAF_IP="$(grep -E '^WAF_IP=' "${ENV_FILE}" | cut -d '=' -f2- | tr -d ' "''' || true)"
 WAF_IP="${WAF_IP:-192.168.1.10}"
+
+MTLS_CLIENT_PASSWORD="$(grep -E '^MTLS_CLIENT_PASSWORD=' "${ENV_FILE}" | cut -d '=' -f2- | tr -d ' "''' || true)"
+MTLS_CLIENT_PASSWORD="${MTLS_CLIENT_PASSWORD:-wafclass}"
 
 # 3. Check and Generate ORIGIN_SHARED_SECRET
 CURRENT_SECRET="$(grep -E '^ORIGIN_SHARED_SECRET=' "${ENV_FILE}" | cut -d '=' -f2- | tr -d ' "''' || true)"
 if [[ -z "${CURRENT_SECRET}" ]] || [[ "${CURRENT_SECRET}" == "replace_with_64_char_random_hex_token" ]]; then
-    echo -e "\n${BLUE}[1/3] Generating 64-character cryptographic ORIGIN_SHARED_SECRET...${NC}"
+    echo -e "\n${BLUE}[1/4] Generating 64-character cryptographic ORIGIN_SHARED_SECRET...${NC}"
     NEW_SECRET="$(openssl rand -hex 32)"
-    # Replace in .env
     if grep -q '^ORIGIN_SHARED_SECRET=' "${ENV_FILE}"; then
         sed -i "s|^ORIGIN_SHARED_SECRET=.*|ORIGIN_SHARED_SECRET=${NEW_SECRET}|" "${ENV_FILE}"
     else
         echo "ORIGIN_SHARED_SECRET=${NEW_SECRET}" >> "${ENV_FILE}"
     fi
-    echo -e "${GREEN}✓ Generated and injected new ORIGIN_SHARED_SECRET into .env:${NC} ${NEW_SECRET:0:16}... (64 hex characters)"
+    echo -e "${GREEN}✓ Generated and injected ORIGIN_SHARED_SECRET into .env:${NC} ${NEW_SECRET:0:16}... (64 hex characters)"
 else
     echo -e "${GREEN}✓ Active ORIGIN_SHARED_SECRET found in .env.${NC}"
 fi
@@ -72,9 +77,9 @@ cd "${CERTS_DIR}"
 
 # 5. Generate Root CA (if not already present)
 if [[ -f "rootCA.key" ]] && [[ -f "rootCA.crt" ]]; then
-    echo -e "\n${YELLOW}[2/3] Existing Root CA found. Preserving:${NC} rootCA.crt"
+    echo -e "\n${YELLOW}[2/4] Existing Root CA found. Preserving:${NC} rootCA.crt"
 else
-    echo -e "\n${BLUE}[2/3] Generating private Root Certificate Authority (CA)...${NC}"
+    echo -e "\n${BLUE}[2/4] Generating private Root Certificate Authority (CA)...${NC}"
     openssl genrsa -out "rootCA.key" 4096
     chmod 600 "rootCA.key"
 
@@ -86,7 +91,7 @@ else
 fi
 
 # 6. Generate Server TLS Key and Signed Certificate with SANs
-echo -e "\n${BLUE}[3/3] Generating TLS Server Certificate with Subject Alternative Names (SANs)...${NC}"
+echo -e "\n${BLUE}[3/4] Generating Server TLS Certificate with Subject Alternative Names (SANs)...${NC}"
 echo -e "   Configuring SANs for: ${BOLD}localhost, waf.local, 127.0.0.1, ${WAF_IP}${NC}"
 
 openssl genrsa -out "server.key" 2048
@@ -95,7 +100,7 @@ chmod 600 "server.key"
 MSYS_NO_PATHCONV=1 openssl req -new -key "server.key" -out "server.csr" \
     -subj "/C=US/ST=Cybersecurity/L=PerimeterLab/O=WAF-Defense/OU=PerimeterGateway/CN=${WAF_IP}"
 
-# Build X.509 V3 extension file
+# Build X.509 V3 extension file for Server
 cat > "server_ext.cnf" <<EOF
 authorityKeyIdentifier=keyid,issuer
 basicConstraints=CA:FALSE
@@ -110,18 +115,49 @@ IP.1 = 127.0.0.1
 IP.2 = ${WAF_IP}
 EOF
 
-# Sign the server certificate using the local Root CA
 openssl x509 -req -in "server.csr" -CA "rootCA.crt" -CAkey "rootCA.key" -CAcreateserial \
     -out "server.crt" -days 825 -sha256 -extfile "server_ext.cnf"
 chmod 644 "server.crt"
-
-# Cleanup temporary files
-rm -f "server.csr" "server_ext.cnf" "rootCA.srl"
+rm -f "server.csr" "server_ext.cnf"
 
 echo -e "${GREEN}✓ Server TLS Certificate issued:${NC} ${CERTS_DIR}/server.crt"
-echo -e "\n${CYAN}${BOLD}Summary of Generated Artifacts:${NC}"
-echo -e "  - Root CA Public Cert: ${BOLD}${CERTS_DIR}/rootCA.crt${NC}"
-echo -e "  - Server TLS Key:      ${BOLD}${CERTS_DIR}/server.key${NC} (mode 0600)"
-echo -e "  - Server TLS Cert:     ${BOLD}${CERTS_DIR}/server.crt${NC} (mode 0644)"
-echo -e "  - Subject Alt Names:   DNS:localhost, DNS:waf.local, IP:127.0.0.1, IP:${WAF_IP}"
-echo -e "\n${GREEN}${BOLD}✓ TLS setup complete. WAF is ready for HTTPS (port 443) termination.${NC}"
+
+# 7. Generate Client mTLS Certificate & PKCS#12 Bundle
+echo -e "\n${BLUE}[4/4] Generating Client mTLS Certificate for Zero-Trust Administration...${NC}"
+
+openssl genrsa -out "client.key" 2048
+chmod 600 "client.key"
+
+MSYS_NO_PATHCONV=1 openssl req -new -key "client.key" -out "client.csr" \
+    -subj "/C=US/ST=Cybersecurity/L=PerimeterLab/O=WAF-Defense/OU=SOC-Analyst/CN=soc-analyst"
+
+cat > "client_ext.cnf" <<EOF
+authorityKeyIdentifier=keyid,issuer
+basicConstraints=CA:FALSE
+keyUsage = digitalSignature, nonRepudiation, keyEncipherment
+extendedKeyUsage = clientAuth
+EOF
+
+openssl x509 -req -in "client.csr" -CA "rootCA.crt" -CAkey "rootCA.key" -CAcreateserial \
+    -out "client.crt" -days 825 -sha256 -extfile "client_ext.cnf"
+chmod 644 "client.crt"
+
+# Export into PKCS#12 bundle for browser import and testing
+openssl pkcs12 -export -out "soc-analyst-client.p12" \
+    -inkey "client.key" -in "client.crt" -certfile "rootCA.crt" \
+    -passout "pass:${MTLS_CLIENT_PASSWORD}" -name "SOC-Analyst-mTLS-Cert"
+chmod 600 "soc-analyst-client.p12"
+
+rm -f "client.csr" "client_ext.cnf" "rootCA.srl"
+
+echo -e "${GREEN}✓ Client mTLS Certificate issued:${NC} ${CERTS_DIR}/client.crt"
+echo -e "${GREEN}✓ Client PKCS#12 bundle created:${NC} ${CERTS_DIR}/soc-analyst-client.p12"
+
+echo -e "\n${CYAN}${BOLD}Summary of Generated PKI Artifacts:${NC}"
+echo -e "  - Root CA Public Cert:  ${BOLD}${CERTS_DIR}/rootCA.crt${NC}"
+echo -e "  - Server TLS Key:       ${BOLD}${CERTS_DIR}/server.key${NC} (mode 0600)"
+echo -e "  - Server TLS Cert:      ${BOLD}${CERTS_DIR}/server.crt${NC} (mode 0644)"
+echo -e "  - Client mTLS Key:      ${BOLD}${CERTS_DIR}/client.key${NC} (mode 0600)"
+echo -e "  - Client mTLS Cert:     ${BOLD}${CERTS_DIR}/client.crt${NC} (mode 0644)"
+echo -e "  - Analyst .p12 Bundle:  ${BOLD}${CERTS_DIR}/soc-analyst-client.p12${NC} (password: ${MTLS_CLIENT_PASSWORD})"
+echo -e "\n${GREEN}${BOLD}✓ Local PKI & mTLS setup complete!${NC}"

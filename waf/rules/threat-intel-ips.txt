@@ -15,3 +15,4 @@
 # Known Malicious C2 / Scanner Test Fixtures
 198.51.100.100
 203.0.113.199
+

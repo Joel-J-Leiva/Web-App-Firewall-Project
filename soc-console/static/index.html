@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Perimeter WAF, Active Deception &amp; UBA Security Operations Console</title>
+  <!-- 100% Self-Hosted Local Stylesheet (Zero External CDN Links) -->
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+
+  <!-- Top Navigation Header -->
+  <header class="header">
+    <div class="brand">
+      <div class="brand-icon">&#x1F6E1;</div>
+      <div>
+        <div class="brand-title">
+          Perimeter WAF &amp; UBA Console
+          <span class="badge-tag">AIR-GAPPED LOCAL</span>
+        </div>
+        <div style="font-size:0.75rem;color:var(--text-muted);">ModSecurity CRS PL2 &bull; Active Deception &bull; Behavioral Engine</div>
+      </div>
+    </div>
+
+    <!-- Live Telemetry Status & Controls -->
+    <div class="header-status-group">
+      <div class="status-pill">
+        <span class="pulse-dot"></span>
+        <span id="streamStatus">Telemetry Stream: Connected</span>
+      </div>
+      <button id="btnWafMode" onclick="toggleWafMode()" class="btn-mode">MODE: BLOCKING</button>
+      <button onclick="refreshAll()" class="btn-attack" style="padding:0.35rem 0.65rem;">Refresh</button>
+    </div>
+  </header>
+
+  <!-- Raspberry Pi Hardware Telemetry Bar -->
+  <div class="hardware-bar">
+    <div style="display:flex;align-items:center;gap:6px;">
+      <span style="font-size:0.85rem;">&#x1F4DF;</span>
+      <strong style="color:#fff;">Raspberry Pi Gateway Telemetry:</strong>
+    </div>
+    <div class="hw-items">
+      <div class="hw-item">CPU Load (1m): <span id="hwCpu">0.25</span></div>
+      <div class="hw-item">RAM Allocation: <span id="hwRam">40.0%</span> (&lt; 600MB Cap)</div>
+      <div class="hw-item">SoC Temperature: <span id="hwTemp">42.0&deg;C</span></div>
+      <div class="hw-item">Architecture: <span>ARM64 / Multi-Arch</span></div>
+    </div>
+  </div>
+
+  <!-- Main Console Container -->
+  <main class="container">
+
+    <!-- KPI Metric Cards -->
+    <section class="kpi-grid">
+      <div class="card">
+        <div class="card-title">
+          <span>Monitored Events</span>
+          <span style="color:var(--accent-blue);font-size:1.1rem;">&#x1F4CA;</span>
+        </div>
+        <div class="card-val" id="kpiTotalEvents">0</div>
+        <div class="card-sub">Combined access &amp; threat logs</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>WAF Signature Blocks</span>
+          <span style="color:var(--alert-red);font-size:1.1rem;">&#x26D4;</span>
+        </div>
+        <div class="card-val" style="color:var(--alert-red);" id="kpiWafBlocks">0</div>
+        <div class="card-sub">ModSecurity CRS Inbound (HTTP 403)</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Honeypot Triggers</span>
+          <span style="color:var(--alert-yellow);font-size:1.1rem;">&#x1F36F;</span>
+        </div>
+        <div class="card-val" style="color:var(--alert-yellow);" id="kpiHoneypot">0</div>
+        <div class="card-sub">Active deception traps engaged</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>UBA Anomalies</span>
+          <span style="color:var(--accent-cyan);font-size:1.1rem;">&#x1F9E0;</span>
+        </div>
+        <div class="card-val" style="color:var(--accent-cyan);" id="kpiUbaAnomalies">0</div>
+        <div class="card-sub">Robotic cadences &amp; IDOR scans</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Active Threat Bans</span>
+          <span style="color:var(--accent-purple);font-size:1.1rem;">&#x1F512;</span>
+        </div>
+        <div class="card-val" style="color:var(--accent-purple);" id="kpiActiveBans">0</div>
+        <div class="card-sub">Threat-intel-ips.txt entries</div>
+      </div>
+    </section>
+
+    <!-- Interactive Demo Attack & UBA Simulation Launcher -->
+    <section class="launcher-card">
+      <div class="launcher-header">
+        <h2>
+          <span>&#x26A1;</span>
+          <span>Interactive Attack &amp; UBA Anomaly Launcher</span>
+        </h2>
+        <span style="font-size:0.75rem;color:var(--text-muted);">1-Click Live Classroom Test Triggers</span>
+      </div>
+      <div class="launcher-buttons">
+        <button class="btn-attack" onclick="triggerDemoAttack('sqli')">
+          <span>&#x1F4A5;</span> SQL Injection (CWE-89)
+        </button>
+        <button class="btn-attack" onclick="triggerDemoAttack('xss')">
+          <span>&#x1F525;</span> Reflected XSS (CWE-79)
+        </button>
+        <button class="btn-attack btn-honeypot" onclick="triggerDemoAttack('honeypot')">
+          <span>&#x1F36F;</span> Honeypot Decoy (/.env)
+        </button>
+        <button class="btn-attack btn-bot" onclick="triggerDemoAttack('cadence')">
+          <span>&#x1F916;</span> Robotic Cadence Burst (UBA-05)
+        </button>
+        <button class="btn-attack btn-bot" onclick="triggerDemoAttack('idor')">
+          <span>&#x1F50D;</span> Sequential IDOR Scan (UBA-06)
+        </button>
+      </div>
+    </section>
+
+    <!-- Analytics Section: Donut Canvas & Manual Threat Containment -->
+    <section class="analytics-row">
+      <!-- Native HTML5 Canvas Donut Chart -->
+      <div class="card">
+        <div class="card-title">
+          <span>Attack Vectors &amp; Deception</span>
+          <span style="font-size:0.75rem;font-weight:400;color:var(--text-dim);">Native Canvas</span>
+        </div>
+        <div class="chart-container">
+          <canvas id="donutChartCanvas" width="220" height="220"></canvas>
+        </div>
+        <div id="chartLegend" style="margin-top:0.5rem;padding-top:0.5rem;border-top:1px solid var(--card-border);"></div>
+      </div>
+
+      <!-- Rapid Threat Containment Box -->
+      <div class="card" style="display:flex;flex-direction:column;justify-content:space-between;">
+        <div>
+          <div class="card-title">
+            <span>Fast Threat Intelligence Containment</span>
+            <span style="color:var(--alert-green);font-size:0.75rem;">Zero-Downtime Reload</span>
+          </div>
+          <p style="font-size:0.75rem;color:var(--text-muted);margin:0.5rem 0;">
+            Instantly ban malicious client IPs or CIDR blocks. Changes append to <code style="color:var(--accent-cyan);">threat-intel-ips.txt</code> and reload Nginx in Phase 1 before application code executes.
+          </p>
+          <div style="display:flex;gap:8px;margin-top:0.75rem;">
+            <input type="text" id="manualBanInput" placeholder="Enter IPv4 or CIDR (e.g. 198.51.100.50)" 
+                   style="flex:1;background:var(--bg-primary);border:1px solid var(--card-border);border-radius:var(--radius-sm);color:#fff;padding:0.4rem 0.75rem;font-size:0.75rem;outline:none;">
+            <button class="btn-attack" onclick="submitManualBan()" style="background:var(--alert-red);border-color:var(--alert-red);">
+              Ban &amp; Reload WAF
+            </button>
+          </div>
+        </div>
+
+        <div style="margin-top:1rem;padding-top:0.75rem;border-top:1px solid var(--card-border);font-size:0.72rem;color:var(--text-dim);">
+          Dynamic Feed Location: <code>/etc/modsecurity.d/owasp-crs/rules/threat-intel-ips.txt</code>
+        </div>
+      </div>
+    </section>
+
+    <!-- UBA Entity Behavioral Risk Leaderboard -->
+    <section class="card">
+      <div class="card-title">
+        <span>User Behavior Analytics (UBA) &bull; Entity Risk Leaderboard</span>
+        <span style="font-size:0.75rem;color:var(--accent-cyan);font-weight:600;">Sliding-Window Statistical Profiling</span>
+      </div>
+      <p style="font-size:0.75rem;color:var(--text-muted);margin-top:0.25rem;">
+        Continuously models timing jitter (&sigma;<sub>&Delta;t</sub> &lt; 35ms), sequential IDOR objects, headless asset skips, and credential stuffing velocity.
+      </p>
+
+      <div class="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th>Client IP</th>
+              <th>Decoded Identity</th>
+              <th>UBA Risk Score (0-100)</th>
+              <th>Timing Jitter</th>
+              <th>IDOR Probes</th>
+              <th>Behavioral Indicators</th>
+              <th style="text-align:right;">Containment</th>
+            </tr>
+          </thead>
+          <tbody id="ubaTableBody">
+            <tr>
+              <td colspan="7" style="text-align:center;padding:1.5rem;color:var(--text-dim);">
+                Awaiting client activity... Launch UBA tests above to populate behavioral records.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Unified Real-Time Event Stream Table -->
+    <section class="card">
+      <div class="card-title">
+        <span>Unified Real-Time Security Alert Stream</span>
+        <span style="font-size:0.75rem;color:var(--text-muted);">Click any row to inspect Shannon entropy &amp; headers</span>
+      </div>
+
+      <div class="table-wrapper" style="max-height:420px;overflow-y:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Source</th>
+              <th>Client IP</th>
+              <th>Target Path / Action</th>
+              <th>Entropy</th>
+              <th style="text-align:right;">Defense</th>
+            </tr>
+          </thead>
+          <tbody id="eventsTableBody">
+            <tr>
+              <td colspan="6" style="text-align:center;padding:1.5rem;color:var(--text-dim);">
+                Awaiting incoming events...
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Event Deep-Dive Modal Drawer -->
+  <div id="inspectModal" class="modal-overlay" style="display:none;">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 style="font-size:0.95rem;font-weight:700;color:#fff;display:flex;align-items:center;gap:6px;">
+          <span style="color:var(--alert-red);">&#x25CF;</span> Transaction Deep-Dive &amp; Shannon Entropy Inspection
+        </h3>
+        <button class="modal-close" onclick="closeModal()">&times;</button>
+      </div>
+
+      <div id="modalEventContent" style="display:flex;flex-direction:column;gap:12px;font-size:0.75rem;">
+        <!-- Injected via JavaScript -->
+      </div>
+
+      <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:12px;border-top:1px solid var(--card-border);">
+        <button onclick="closeModal()" class="btn-attack">Close</button>
+        <button id="modalBanBtn" class="btn-attack" style="background:var(--alert-red);border-color:var(--alert-red);">Ban Entity IP</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Notification Toast Container -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <!-- 100% Self-Hosted Pure Vanilla JS Application (Zero External Dependencies) -->
+  <script src="/static/app.js"></script>
+</body>
+</html>

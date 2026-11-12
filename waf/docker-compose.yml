@@ -28,39 +28,59 @@ services:
     volumes:
       - ./certs/server.crt:/etc/nginx/conf/server.crt:ro
       - ./certs/server.key:/etc/nginx/conf/server.key:ro
-      - ./nginx/origin-secret.conf:/etc/nginx/templates/includes/proxy_backend.conf.template:ro
+      - ./certs/rootCA.crt:/etc/nginx/conf/rootCA.crt:ro
+      - ./nginx/waf-hardening.conf:/etc/nginx/conf.d/waf-hardening.conf:ro
+      - ./nginx/proxy-upstream.conf:/etc/nginx/templates/includes/proxy_backend.conf.template:ro
       - ./rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:/etc/modsecurity.d/owasp-crs/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:ro
       - ./rules/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf:/etc/modsecurity.d/owasp-crs/rules/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf:ro
       - ./rules/threat-intel-ips.txt:/etc/modsecurity.d/owasp-crs/rules/threat-intel-ips.txt:ro
       - ./logs:/var/log/modsecurity
-    # MicroSD Wear Endurance Optimization for Raspberry Pi:
-    # High-frequency disk writes degrade flash cards. To log audit events strictly in RAM:
-    # 1. Comment out the './logs:/var/log/modsecurity' line above
-    # 2. Uncomment the tmpfs block below:
-    # tmpfs:
-    #   - /var/log/modsecurity:rw,noexec,nosuid,size=64m
+      - nginx_uba_logs:/var/log/nginx
+    mem_limit: 384m
     networks:
       - waf_mesh
 
-  soc-dashboard:
+  deception-honeypot:
     build:
-      context: ../soc-dashboard
+      context: ../honeypot
       dockerfile: Dockerfile
-    container_name: soc-dashboard
+    container_name: deception-honeypot
+    restart: unless-stopped
+    volumes:
+      - ./logs:/app/logs:rw
+    mem_limit: 64m
+    networks:
+      - waf_mesh
+
+  soc-console:
+    build:
+      context: ../soc-console
+      dockerfile: Dockerfile
+    container_name: soc-console
     restart: unless-stopped
     ports:
-      - "${SOC_DASHBOARD_PORT:-8443}:8000"
+      - "${SOC_PORT:-8443}:8000"
     environment:
+      - AUTO_BAN_THRESHOLD=${AUTO_BAN_THRESHOLD:-3}
+      - UBA_AUTO_BAN_THRESHOLD=${UBA_AUTO_BAN_THRESHOLD:-80}
       - PARANOIA_LEVEL=${PARANOIA_LEVEL:-2}
       - WAF_CONTAINER_NAME=perimeter-waf
     volumes:
       - ./logs:/app/logs:ro
-      - ./rules/threat-intel-ips.txt:/app/rules/threat-intel-ips.txt:rw
+      - nginx_uba_logs:/app/nginx_logs:ro
+      - ./rules:/app/rules:rw
       - /var/run/docker.sock:/var/run/docker.sock
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+    mem_limit: 192m
     depends_on:
       - perimeter-waf
+      - deception-honeypot
     networks:
       - waf_mesh
+
+volumes:
+  nginx_uba_logs:
 
 networks:
   waf_mesh:
