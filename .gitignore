@@ -1,0 +1,40 @@
+# ==============================================================================
+# Git Ignore Rules - WAF Lab
+# ==============================================================================
+
+# Local Environment & Secrets
+.env
+.env.*
+.env.local
+!.env.example
+
+# WAF Audit & Execution Logs
+waf/logs/
+*.log
+
+# Python Cache & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.venv/
+env/
+venv/
+
+# Operating System Artifacts
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# IDE & Editor Configurations
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

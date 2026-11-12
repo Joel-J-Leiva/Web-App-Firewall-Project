@@ -1,0 +1,17 @@
+version: "3.8"
+
+services:
+  juice-shop:
+    image: bkimminich/juice-shop:latest
+    container_name: juice-shop-backend
+    restart: unless-stopped
+    ports:
+      - "${BACKEND_PORT:-3000}:3000"
+    environment:
+      - NODE_ENV=unsafe
+    # Resource constraints tailored for older laptop/workstation hardware
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
+    mem_limit: 1024m

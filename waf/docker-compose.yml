@@ -1,0 +1,29 @@
+version: "3.8"
+
+services:
+  waf:
+    image: owasp/modsecurity-crs:nginx-alpine
+    container_name: modsecurity-waf-gateway
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    environment:
+      - BACKEND=http://${BACKEND_IP:-192.168.1.20}:${BACKEND_PORT:-3000}
+      - PARANOIA=${PARANOIA_LEVEL:-1}
+      - BLOCKING_PARANOIA=${PARANOIA_LEVEL:-1}
+      - ANOMALY_INBOUND=${ANOMALY_INBOUND_THRESHOLD:-5}
+      - MODSEC_RULE_ENGINE=On
+      - MODSEC_REQ_BODY_ACCESS=On
+      - MODSEC_AUDIT_ENGINE=RelevantOnly
+      - MODSEC_AUDIT_LOG_FORMAT=JSON
+      - MODSEC_AUDIT_LOG_TYPE=Serial
+      - MODSEC_AUDIT_LOG=/var/log/modsecurity/audit.log
+    volumes:
+      - ./rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:/etc/modsecurity.d/owasp-crs/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:ro
+      - ./logs:/var/log/modsecurity
+    # MicroSD Write Endurance Optimization for Raspberry Pi:
+    # High-frequency disk writes degrade MicroSD card longevity.
+    # To log ModSecurity audit events into RAM rather than physical flash,
+    # comment out './logs:/var/log/modsecurity' above and uncomment the tmpfs mount below:
+    # tmpfs:
+    #   - /var/log/modsecurity:rw,noexec,nosuid,size=64m
