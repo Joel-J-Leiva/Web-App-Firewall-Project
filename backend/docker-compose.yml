@@ -1,17 +1,44 @@
 version: "3.8"
 
 services:
-  juice-shop:
-    image: bkimminich/juice-shop:latest
-    container_name: juice-shop-backend
+  origin-guard:
+    image: nginx:alpine
+    container_name: origin-guard
     restart: unless-stopped
     ports:
       - "${BACKEND_PORT:-3000}:3000"
     environment:
+      - ORIGIN_SHARED_SECRET=${ORIGIN_SHARED_SECRET}
+      - NGINX_ENVSUBST_FILTER=ORIGIN_SHARED_SECRET
+    volumes:
+      - ./nginx-origin-guard.conf:/etc/nginx/templates/default.conf.template:ro
+    networks:
+      - waf_ingress
+      - origin_isolated
+    depends_on:
+      - juice-shop
+
+  juice-shop:
+    image: bkimminich/juice-shop:latest
+    container_name: juice-shop-backend
+    restart: unless-stopped
+    # Strictly attached to the internal network - NO host port bindings!
+    environment:
       - NODE_ENV=unsafe
-    # Resource constraints tailored for older laptop/workstation hardware
     deploy:
       resources:
         limits:
           memory: 1024M
     mem_limit: 1024m
+    networks:
+      - origin_isolated
+
+networks:
+  # Ingress network exposed on the host for WAF communication
+  waf_ingress:
+    driver: bridge
+
+  # Fully isolated internal Docker network; no external gateway or direct access
+  origin_isolated:
+    driver: bridge
+    internal: true

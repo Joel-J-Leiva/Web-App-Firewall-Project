@@ -117,3 +117,4 @@ echo -e "\n${GREEN}${BOLD}✓ Backend firewall successfully hardened!${NC}"
 echo -e "Direct-to-origin bypass mitigation summary:"
 echo -e "  - Direct connections to ${BOLD}http://<BACKEND_IP>:${BACKEND_PORT}${NC} from client workstations are ${RED}BLOCKED${NC}."
 echo -e "  - Only traffic relayed through perimeter WAF (${BOLD}${WAF_IP}${NC}) is ${GREEN}ACCEPTED${NC}."
+

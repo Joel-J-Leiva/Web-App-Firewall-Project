@@ -1,0 +1,17 @@
+# ==============================================================================
+# Dynamic Threat Intelligence IP Blocklist
+# ModSecurity Rule: 20001 (@ipMatchFromFile)
+# ==============================================================================
+# Any IP or CIDR block listed below will be immediately dropped with HTTP 403.
+# This feed is dynamically updated by the SOC Dashboard (/api/ban endpoint).
+# Lines starting with '#' are ignored. Both individual IPv4 and CIDRs are supported.
+# ==============================================================================
+
+# RFC 5737 Documentation & Testing Ranges (Safe for lab testing)
+198.51.100.0/24
+203.0.113.42
+192.0.2.1
+
+# Known Malicious C2 / Scanner Test Fixtures
+198.51.100.100
+203.0.113.199

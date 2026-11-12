@@ -1,373 +1,335 @@
-# Web Application Firewall (WAF) Lab: ModSecurity CRS & Anti-Bypass Architecture
+# Advanced Web Application Firewall (WAF) & Real-Time SOC Operations Testbed
 
-A production-structured, multi-host Web Application Firewall (WAF) defense lab designed for cybersecurity demonstration, hands-on classroom instruction, and perimeter defense analysis.
+A production-structured, multi-layered cyber defense laboratory designed for security research, hands-on classroom instruction, and perimeter defense analysis.
 
-This repository deploys a physical dual-host architecture:
-1. **Perimeter WAF Gateway (Raspberry Pi / ARM64):** An Nginx reverse proxy running the OWASP ModSecurity Core Rule Set (CRS) with anomaly scoring, custom pre-CRS exclusions, and write-endurance tuning.
-2. **Isolated Target Server (x86_64 Laptop / AMD64):** An intentionally vulnerable web application ([OWASP Juice Shop](https://owasp.org/www-project-juice-shop/)) protected by host-level firewall rules (`ufw`) to defeat direct-to-origin bypass attacks.
+This repository implements a physically decoupled, dual-host security architecture:
+1. **Perimeter WAF Gateway & Live SOC Dashboard (Raspberry Pi / ARM64):** An Nginx reverse proxy terminating TLS 1.3 on port 443 with OWASP ModSecurity Core Rule Set (CRS) v3/v4 at Paranoia Level 2 (PL2), custom virtual patches, stateful brute-force rate-limiting, and an interactive dark-mode Security Operations Center (SOC) console with real-time Server-Sent Events (SSE) telemetry and one-click IP banning.
+2. **Origin-Locked Application Target (x86_64 Laptop / AMD64):** An intentionally vulnerable web application ([OWASP Juice Shop](https://owasp.org/www-project-juice-shop/)) protected by dual-layer anti-bypass defense: an Nginx Origin-Guard verifying a shared 64-character cryptographic token (`X-WAF-Origin-Secret`) on an internal Docker network, backed by host-level firewall rules (`ufw`).
 
 ---
 
 ## Table of Contents
 
 - [1. Physical Architecture & Network Topology](#1-physical-architecture--network-topology)
-- [2. Repository Structure](#2-repository-structure)
-- [3. Core Security Mechanisms](#3-core-security-mechanisms)
-  - [OWASP ModSecurity Core Rule Set & Anomaly Scoring](#owasp-modsecurity-core-rule-set--anomaly-scoring)
-  - [Pre-CRS Rule Exclusions](#pre-crs-rule-exclusions)
-  - [Direct-to-Origin Bypass Mitigation](#direct-to-origin-bypass-mitigation)
-  - [MicroSD Wear Endurance Protection](#microsd-wear-endurance-protection)
-- [4. Deployment Guide](#4-deployment-guide)
+- [2. Complete Repository Structure](#2-complete-repository-structure)
+- [3. Multi-Layered Defense Mechanisms](#3-multi-layered-defense-mechanisms)
+  - [TLS 1.3 Termination & Private PKI](#tls-13-termination--private-pki)
+  - [OWASP CRS Anomaly Scoring Model (Paranoia Level 2)](#owasp-crs-anomaly-scoring-model-paranoia-level-2)
+  - [Post-CRS Advanced SecLang Rules](#post-crs-advanced-seclang-rules)
+  - [Cryptographic Origin-Lock (Dual-Layer Anti-Bypass)](#cryptographic-origin-lock-dual-layer-anti-bypass)
+  - [Real-Time SOC Dashboard & Zero-Downtime Banning](#real-time-soc-dashboard--zero-downtime-banning)
+- [4. Step-by-Step Deployment Runbook](#4-step-by-step-deployment-runbook)
   - [Prerequisites](#prerequisites)
-  - [Phase 1: Deploy & Harden Backend Laptop](#phase-1-deploy--harden-backend-laptop)
-  - [Phase 2: Deploy Raspberry Pi WAF Gateway](#phase-2-deploy-raspberry-pi-waf-gateway)
-  - [Phase 3: Live Attack Demonstration & Log Telemetry](#phase-3-live-attack-demonstration--log-telemetry)
-- [5. Test Suite & Telemetry Tooling](#5-test-suite--telemetry-tooling)
-  - [Automated Attack Simulation (`demo-attacks.sh`)](#automated-attack-simulation-demo-attackssh)
-  - [Real-Time Audit Log Parser (`parse-audit-logs.py`)](#real-time-audit-log-parser-parse-audit-logspy)
-- [6. Troubleshooting & Operational FAQ](#6-troubleshooting--operational-faq)
+  - [Phase 1: Cryptographic Setup & TLS Certificates](#phase-1-cryptographic-setup--tls-certificates)
+  - [Phase 2: Deploy & Harden Isolated Origin Server (Laptop)](#phase-2-deploy--harden-isolated-origin-server-laptop)
+  - [Phase 3: Deploy Perimeter WAF & SOC Dashboard (Raspberry Pi)](#phase-3-deploy-perimeter-waf--soc-dashboard-raspberry-pi)
+  - [Phase 4: Run Purple-Team Validation Suite](#phase-4-run-purple-team-validation-suite)
+- [5. Live Presentation & Classroom Demo Script](#5-live-presentation--classroom-demo-script)
+- [6. Automated Purple-Team Test Suite Reference](#6-automated-purple-team-test-suite-reference)
+- [7. Operational Troubleshooting & Runbook](#7-operational-troubleshooting--runbook)
 
 ---
 
 ## 1. Physical Architecture & Network Topology
 
-In an unhardened environment, an attacker can simply bypass a perimeter WAF by routing traffic directly to the backend IP on port 3000. This lab implements a defense-in-depth architecture where the backend host firewall rejects all incoming traffic to the application port unless it originates from the WAF gateway's specific LAN IP.
-
 ```text
-                           +--------------------------------------------------+
-                           |            Local Area Network (LAN)              |
-                           |                 192.168.1.0/24                   |
-                           +--------------------------------------------------+
-                                     |                              |
-                                     |                              |
-                   [1] Standard Traffic                             | [Direct Bypass Attempt]
-                       http://192.168.1.10:80                       | http://192.168.1.20:3000
-                                     |                              |
-                                     v                              v
-                    +--------------------------------+   +----------------------------------+
-                    |    Perimeter WAF Gateway       |   |      Target Backend Server       |
-                    |    (Raspberry Pi - ARM64)      |   |    (Older x86_64 Laptop - AMD64) |
-                    |       IP: 192.168.1.10         |   |         IP: 192.168.1.20         |
-                    +--------------------------------+   +----------------------------------+
-                    | • Alpine Linux / Nginx Reverse |   | • Host UFW Firewall Policy:      |
-                    |   Proxy on Port :80            |   |   - Incoming Default: DENY       |
-                    | • ModSecurity v3 Engine        |   |   - Outgoing Default: ALLOW      |
-                    | • OWASP CRS v3 / v4 Rules      |   |   - Port 22/tcp: ALLOW (Admin)   |
-                    | • Anomaly Scoring (Threshold 5)|   |   - Port 3000/tcp: ALLOW ONLY    |
-                    | • Pre-CRS Exclusion Conf       |   |     FROM 192.168.1.10 (WAF)      |
-                    | • MicroSD tmpfs write buffer   |   |     ALL OTHER SOURCES DROPPED!   |
-                    +--------------------------------+   |                                  |
-                                     |                   | • Docker Container:              |
-                                     | [2] Filtered      |   - OWASP Juice Shop (:3000)     |
-                                     |     Reverse Proxy |   - Memory Capped at 1024MB      |
-                                     +------------------>|   - NODE_ENV=unsafe              |
-                                                         +----------------------------------+
+                                +---------------------------------------------------------+
+                                |               Local Area Network (LAN)                  |
+                                |                    192.168.1.0/24                       |
+                                +---------------------------------------------------------+
+                                           |                                  |
+                                           |                                  |
+                        [1] HTTPS Traffic  |                                  | [Direct Bypass Attempt]
+                            Port 443 / TLS |                                  | http://192.168.1.20:3000
+                                           |                                  |
+                                           v                                  v
+         +-----------------------------------------------------+   +--------------------------------------+
+         |        Perimeter WAF & SOC Gateway (Host A)         |   |     Isolated Origin Server (Host B)  |
+         |               Raspberry Pi - ARM64                  |   |      Older x86_64 Laptop - AMD64     |
+         |                 IP: 192.168.1.10                    |   |           IP: 192.168.1.20           |
+         +-----------------------------------------------------+   +--------------------------------------+
+         | • TLS 1.3 Termination (Port 443; Port 80 -> 443)    |   | • Host Firewall (UFW Policy):        |
+         | • ModSecurity v3 Engine (Paranoia Level: PL2)       |   |   - Incoming Default: DENY           |
+         | • Inbound Anomaly Threshold: 5 points               |   |   - Port 22/tcp: ALLOW (Admin SSH)   |
+         | • Outbound Anomaly Threshold: 4 points              |   |   - Port 3000/tcp: ALLOW ONLY FROM   |
+         | • Custom Virtual Patches: /ftp & /api/Users         |   |     192.168.1.10 (WAF IP)            |
+         | • Stateful Login Rate-Limiting (>5 burst -> 429)    |   |     ALL OTHER PACKETS DROPPED!       |
+         | • Dynamic Threat Intel IP Blocklist                 |   |                                      |
+         | • Injects: X-WAF-Origin-Secret header token         |   | • Docker Ingress (Port 3000):        |
+         |                                                     |   |   - Origin-Guard Nginx Proxy         |
+         | • Live SOC Dashboard (Port 8443):                   |   |   - Validates X-WAF-Origin-Secret    |
+         |   - Real-Time Server-Sent Events (SSE) Stream       |   |     (Missing/Wrong Token -> 403)     |
+         |   - One-Click IP Banning & Zero-Downtime Reload     |   |                                      |
+         +-----------------------------------------------------+   | • Docker Internal Network:           |
+                                           |                       |   - origin_isolated (internal: true) |
+                                           | [2] Filtered Upstream |   - OWASP Juice Shop Container       |
+                                           |     with Token        |   - Memory Capped at 1024MB          |
+                                           +---------------------->|   - NODE_ENV=unsafe                  |
+                                                                   +--------------------------------------+
 ```
 
 ---
 
-## 2. Repository Structure
+## 2. Complete Repository Structure
 
 ```text
 .
-├── .env.example                                      # Central network & CRS variable templates
-├── .gitignore                                        # Excludes secrets, logs, and OS artifacts
-├── README.md                                         # Lab documentation and operational runbook
+├── .env.example                                      # Central network topology & CRS variable templates
+├── .gitignore                                        # Excludes secrets, certificates, logs, and reports
+├── README.md                                         # Comprehensive architecture & operational runbook
+├── scripts/
+│   ├── generate-certs.sh                             # Automated Root CA & SAN certificate generator
+│   └── purple-team-suite.py                          # 13-scenario automated test runner & report generator
 ├── waf/
-│   ├── docker-compose.yml                            # Multi-arch ModSecurity CRS Nginx deployment
-│   ├── rules/
-│   │   └── REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf # SecLang rules for LAN IP and Socket.IO
-│   └── setup.sh                                      # Automated Raspberry Pi WAF provisioning script
-├── backend/
-│   ├── docker-compose.yml                            # Resource-constrained OWASP Juice Shop target
-│   └── harden-firewall.sh                            # UFW anti-bypass host firewall hardening script
-└── scripts/
-    ├── demo-attacks.sh                               # Zero-dependency curl automated attack simulator
-    └── parse-audit-logs.py                           # Real-time JSON log streamer and telemetry engine
+│   ├── docker-compose.yml                            # Perimeter WAF + SOC Dashboard service composition
+│   ├── setup.sh                                      # Automated Raspberry Pi deployment script
+│   ├── nginx/
+│   │   └── origin-secret.conf                        # Injects X-WAF-Origin-Secret into upstream proxy
+│   └── rules/
+│       ├── REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf # Pre-CRS exclusions (LAN IP & Socket.IO)
+│       ├── RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf # Post-CRS rules (Threat Intel, Rate Limit, DLP)
+│       └── threat-intel-ips.txt                      # Dynamic IP/CIDR blocklist feed
+├── soc-dashboard/
+│   ├── Dockerfile                                    # Multi-arch container image definition
+│   ├── requirements.txt                              # FastAPI, Uvicorn, SSE-Starlette, Docker SDK
+│   ├── app.py                                        # Telemetry backend, SSE streamer & ban controller
+│   └── static/
+│       └── index.html                                # Dark-mode Tailwind + Chart.js operations console
+└── backend/
+    ├── docker-compose.yml                            # Origin-Guard + isolated internal Juice Shop target
+    ├── nginx-origin-guard.conf                       # Token-checking reverse proxy configuration
+    └── harden-firewall.sh                            # UFW host-level firewall hardening script
 ```
 
 ---
 
-## 3. Core Security Mechanisms
+## 3. Multi-Layered Defense Mechanisms
 
-### OWASP ModSecurity Core Rule Set & Anomaly Scoring
+### TLS 1.3 Termination & Private PKI
+All external client communication is encrypted using modern TLS. [`scripts/generate-certs.sh`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/scripts/generate-certs.sh) generates a dedicated 4096-bit private Root CA and issues a server certificate with dynamic Subject Alternative Names (`DNS:localhost`, `DNS:waf.local`, `IP:127.0.0.1`, `IP:${WAF_IP}`). HTTP port 80 automatically redirects to HTTPS port 443 (`NGINX_ALWAYS_TLS_REDIRECT=on`).
 
-Traditional firewalls operate in **Immediate Blocking Mode**, halting transactions on the first regex pattern match. This introduces significant false-positive rates and blinds administrators to multi-vector attacks.
+### OWASP CRS Anomaly Scoring Model (Paranoia Level 2)
+Rather than crude single-signature immediate blocking, ModSecurity runs in **Collaborative Anomaly Scoring Mode**:
+1. All rules in inspection phases evaluate the transaction.
+2. Signatures accumulate an `ANOMALY_INBOUND` score: Critical (+5), Error (+4), Warning (+3), Notice (+2).
+3. At the end of Phase 2, rule `949110` checks cumulative points. If $\ge 5$, the request is blocked with an **HTTP 403 Forbidden**.
+4. Running at **Paranoia Level 2 (PL2)** activates advanced regex patterns for SQL injection obfuscation, multiple URL decoding traps, and sensitive parameter inspection.
 
-This lab configures ModSecurity with the OWASP Core Rule Set in **Collaborative Anomaly Scoring Mode**:
-1. All rules in all inspection phases are evaluated against the transaction.
-2. Each matched signature increments the cumulative `ANOMALY_INBOUND` score based on severity:
-   - **CRITICAL:** Score += 5
-   - **ERROR:** Score += 4
-   - **WARNING:** Score += 3
-   - **NOTICE:** Score += 2
-3. At the end of Phase 2 (Request Body evaluation), rule `949110` evaluates the total score. If the cumulative score is $\ge 5$ (`ANOMALY_INBOUND_THRESHOLD`), the transaction is blocked with an **HTTP 403 Forbidden** response.
+### Post-CRS Advanced SecLang Rules
+Configured in [`waf/rules/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/waf/rules/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf):
 
-### Pre-CRS Rule Exclusions
+1. **Dynamic Threat Intelligence (`Rule 20001`, Phase 1):** Fast IP matching using `@ipMatchFromFile /etc/modsecurity.d/owasp-crs/rules/threat-intel-ips.txt`. Instantly drops blacklisted addresses with HTTP 403.
+2. **Virtual Patch for Sensitive Directory Enumeration (`Rule 20002`, Phase 1):** Regex filter matching `/ftp` directory traversal and `/api/Users` credential dumps, returning HTTP 403.
+3. **Stateful Login Brute-Force Throttling (`Rule 20003` & `Rule 20004`, Phases 1 & 2):** Tracks consecutive `POST /rest/user/login` requests per client IP using ModSecurity persistent memory collections (`initcol:ip=%{REMOTE_ADDR}`). If an IP exceeds 5 attempts within a 60-second window, subsequent attempts are rejected with **HTTP 429 Too Many Requests**.
+4. **Phase 4 Outbound Data Loss Prevention (`Rule 20005`, Phase 4):** Inspects server response bodies with `@rx (SQLITE_ERROR|SequelizeDatabaseError|-----BEGIN (RSA|EC|OPENSSH) PRIVATE KEY-----)`. Intercepts leaked database stack traces or private keys and substitutes an **HTTP 502 Bad Gateway**.
 
-Custom SecLang rules are loaded in [`waf/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/waf/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf):
+### Cryptographic Origin-Lock (Dual-Layer Anti-Bypass)
+Even if an attacker discovers the origin server's IP address (`192.168.1.20`), direct bypass is defeated through two complementary layers:
+- **Layer 1 (Network Layer - UFW):** Host firewall on the laptop drops all inbound TCP packets to port 3000 unless the source IP is strictly `${WAF_IP}` (`192.168.1.10`).
+- **Layer 2 (Application Layer - Origin-Guard Token):** Even if an attacker spoofs an IP or gains local network access, [`backend/nginx-origin-guard.conf`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/backend/nginx-origin-guard.conf) inspects the custom header:
+  ```nginx
+  if ($http_x_waf_origin_secret != "${ORIGIN_SHARED_SECRET}") {
+      return 403 "Forbidden: Direct-to-origin access denied.\n";
+  }
+  ```
+  Only the Perimeter WAF injects this 64-character token via [`waf/nginx/origin-secret.conf`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/waf/nginx/origin-secret.conf). Furthermore, the Juice Shop container is attached exclusively to an `internal: true` Docker bridge with **no host port binding**.
 
-- **Rule 10001 (LAN IP Access):** CRS Rule `920350` checks for numeric IP addresses in the HTTP `Host` header to detect automated scanners. In a local physical lab, clients access the WAF via `http://192.168.1.10/`. Rule 10001 suppresses Rule `920350` when a valid IPv4 address is presented in the `Host` header.
-- **Rule 10002 (Juice Shop Socket.IO Polling):** OWASP Juice Shop relies on continuous Engine.IO/Socket.IO polling for score calculation and notifications. Packet payloads (e.g., `EIO=3&transport=polling`) trigger generic false positives across SQLi (`942100`), XSS (`941100`), and restricted characters (`920272`). Rule 10002 removes these false positives exclusively for the `/socket.io/` URI prefix.
-
-### Direct-to-Origin Bypass Mitigation
-
-A common flaw in WAF deployments is the failure to isolate the upstream origin. If an attacker knows or discovers the backend server's IP address, they can send malicious requests directly to `http://192.168.1.20:3000`, completely circumventing ModSecurity.
-
-[`backend/harden-firewall.sh`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/backend/harden-firewall.sh) enforces an Access Control Matrix via `ufw`:
-- Default incoming: `DENY`
-- Default outgoing: `ALLOW`
-- Administrative SSH: `ALLOW 22/tcp` from any host
-- Application Port `3000/tcp`: `ALLOW` strictly from `${WAF_IP}` (`192.168.1.10`)
-
-### MicroSD Wear Endurance Protection
-
-Raspberry Pis run from MicroSD flash cards with limited write cycles. High-volume JSON audit logging can rapidly wear out flash memory cells. [`waf/docker-compose.yml`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/waf/docker-compose.yml) includes a documented `tmpfs` RAM disk mount option for `/var/log/modsecurity`.
+### Real-Time SOC Dashboard & Zero-Downtime Banning
+The SOC Dashboard (`soc-dashboard/`) provides:
+- Live Server-Sent Events (SSE) pushing blocked transactions into the browser in `<1s`.
+- Attack vector doughnut analytics (SQLi, XSS, LFI/RCE, Virtual Patch, Brute Force, Threat Intel).
+- An interactive drawer detailing raw payloads, matched CRS rules, and anomaly math.
+- A one-click **"Ban IP"** button that appends the client IP to `threat-intel-ips.txt` and calls the Docker daemon socket (`/var/run/docker.sock`) to execute `nginx -s reload` inside `perimeter-waf` with **zero downtime**.
 
 ---
 
-## 4. Deployment Guide
+## 4. Step-by-Step Deployment Runbook
 
 ### Prerequisites
 
-| Machine | Role | Recommended Hardware / OS | Installed Software |
+| Host | Recommended Device | OS | Required Packages |
 | :--- | :--- | :--- | :--- |
-| **Host A** | Backend Target | Older Laptop / PC (Ubuntu, Debian, Mint) | Docker, Docker Compose, UFW |
-| **Host B** | Perimeter WAF | Raspberry Pi 3B+/4/5 (Raspberry Pi OS 64-bit) | Docker, Docker Compose |
-| **Host C** | Tester / Attacker | Workstation / Laptop (Linux, macOS, Windows) | `curl`, `python3` (v3.8+) |
+| **Host A (WAF & SOC)** | Raspberry Pi 3B+/4/5 | Raspberry Pi OS 64-bit / Ubuntu | Docker, Compose, OpenSSL |
+| **Host B (Origin)** | Older PC / Laptop | Ubuntu / Debian / Mint | Docker, Compose, UFW |
+| **Workstation** | Laptop / PC | Linux, macOS, or Windows | Python 3.9+, cURL |
 
 ---
 
-### Phase 1: Deploy & Harden Backend Laptop
+### Phase 1: Cryptographic Setup & TLS Certificates
 
-Log into the **Backend Target Laptop** (`192.168.1.20`):
+Execute on your control workstation or the Raspberry Pi:
 
 ```bash
-# 1. Clone or copy the repository onto the backend laptop
-git clone https://github.com/your-username/waf-lab.git ~/waf-lab
-cd ~/waf-lab
+# 1. Clone or copy the repository
+git clone https://github.com/your-username/waf-soc-lab.git ~/waf-soc-lab
+cd ~/waf-soc-lab
 
-# 2. Initialize the environment file and verify IP assignments
+# 2. Initialize environment file
 cp .env.example .env
-nano .env
-# Confirm:
-#   WAF_IP=192.168.1.10
-#   BACKEND_IP=192.168.1.20
-#   BACKEND_PORT=3000
 
-# 3. Launch the OWASP Juice Shop container (memory capped at 1024MB)
-cd ~/waf-lab/backend
+# 3. Generate private Root CA, Server TLS certificates, and 64-char Origin Secret
+chmod +x scripts/generate-certs.sh
+./scripts/generate-certs.sh
+```
+
+---
+
+### Phase 2: Deploy & Harden Isolated Origin Server (Laptop)
+
+Log into the **Origin Laptop** (`192.168.1.20`):
+
+```bash
+# 1. Copy repository files to the laptop
+cd ~/waf-soc-lab
+
+# 2. Ensure .env has matching ORIGIN_SHARED_SECRET and IP configuration
+cat .env | grep ORIGIN_SHARED_SECRET
+
+# 3. Launch the Origin-Guard and isolated Juice Shop containers
+cd backend
 docker compose up -d
 
-# 4. Verify Juice Shop is running locally
+# 4. Verify local origin guard is operational
 curl -I http://localhost:3000
+# Expected: HTTP 403 Forbidden (Origin token is missing!)
 
-# 5. Apply the host firewall hardening policy (requires sudo)
+# 5. Apply the UFW host firewall anti-bypass rules
 chmod +x harden-firewall.sh
 sudo ./harden-firewall.sh
 ```
 
-Upon completion, `ufw` will confirm that port `3000` only accepts incoming TCP packets from `192.168.1.10`.
-
 ---
 
-### Phase 2: Deploy Raspberry Pi WAF Gateway
+### Phase 3: Deploy Perimeter WAF & SOC Dashboard (Raspberry Pi)
 
 Log into the **Raspberry Pi** (`192.168.1.10`):
 
 ```bash
-# 1. Clone or copy the repository onto the Raspberry Pi
-git clone https://github.com/your-username/waf-lab.git ~/waf-lab
-cd ~/waf-lab
+cd ~/waf-soc-lab/waf
 
-# 2. Copy and configure the environment variables
-cp .env.example .env
-nano .env
-# Ensure BACKEND_IP matches your laptop's LAN IP (192.168.1.20)
-
-# 3. Run the automated WAF setup script
-cd ~/waf-lab/waf
+# 1. Run the automated WAF provisioning script
 chmod +x setup.sh
 ./setup.sh
 ```
 
-The script will:
-- Verify Docker and Compose availability.
-- Initialize `waf/logs` with write permissions.
-- Pull the multi-arch `owasp/modsecurity-crs:nginx-alpine` image (`linux/arm64`).
-- Bring up the reverse proxy listening on port `80`.
+Upon completion, verify services are listening:
+- **Perimeter WAF Gateway:** `https://192.168.1.10:443` (HTTP port 80 redirects to 443)
+- **Live SOC Dashboard:** `http://192.168.1.10:8443`
 
 ---
 
-### Phase 3: Live Attack Demonstration & Log Telemetry
+### Phase 4: Run Purple-Team Validation Suite
 
-From your **Testing Workstation** (or directly on the Raspberry Pi):
+From your testing laptop:
 
-#### 1. Open a live telemetry window (Terminal 1)
-Stream blocked attacks in real time as they hit the gateway:
 ```bash
-python3 scripts/parse-audit-logs.py --tail
+# Execute the 13-scenario automated attack and bypass suite
+python3 scripts/purple-team-suite.py --target https://192.168.1.10:443 --backend http://192.168.1.20:3000
+
+# View the generated markdown assessment report
+cat reports/waf-assessment-report.md
 ```
 
-#### 2. Execute the automated attack test suite (Terminal 2)
-In a second terminal, trigger the attack simulation suite:
-```bash
-chmod +x scripts/demo-attacks.sh
-./scripts/demo-attacks.sh --target 192.168.1.10
-```
+---
 
-#### 3. Test Direct-to-Origin Bypass Protection
-Demonstrate to your class that attempts to connect directly to the backend laptop bypass the WAF are dropped:
+## 5. Live Presentation & Classroom Demo Script
+
+Follow this structured script during class or technical presentations:
+
+### Step 1: Open the Operations Center
+1. Open a browser to `http://192.168.1.10:8443`.
+2. Point out the dark-mode layout, live connection badge (`Telemetry Stream: Live (SSE)`), and baseline KPI cards (Blocked Attacks: 0, Engine State: PL2).
+
+### Step 2: Fire Automated Web Attacks
+Open a terminal on your workstation and run:
 ```bash
-# Attempt to directly query the backend laptop port 3000
+python3 scripts/purple-team-suite.py
+```
+Switch back to the browser window:
+- Observe alerts populating the table in real time with zero page refresh.
+- Highlight the Attack Categories doughnut chart dynamically updating across SQLi, XSS, RCE, and Virtual Patching.
+
+### Step 3: Deep-Dive a Transaction Drawer
+1. Click on the **SQL Injection** row in the alert table.
+2. Point out:
+   - Client source IP and HTTP status code (`403`).
+   - Cumulative Anomaly Score (`5.0` points).
+   - Core Rule Set violation `Rule 942100` with the highlighted payload snippet (`' OR 1=1--`).
+
+### Step 4: Demonstrate Stateful Login Brute-Force Rate Limiting
+Show how ModSecurity tracks state in memory:
+- Filter the alert table by `429`.
+- Open the transaction to show `Rule 20003` (`Stateful Rate Limit: Login Brute-Force Detected`).
+- Explain that normal users are unaffected, but bursts exceeding 5 attempts within 60 seconds are throttled at the perimeter.
+
+### Step 5: Execute One-Click Adversary Banning
+1. Locate an attacker IP in the **Top Adversary Sources** card.
+2. Click the **"Ban IP"** button.
+3. Show the green confirmation toast: *Successfully banned in Threat Intelligence feed & reloaded Nginx*.
+4. Show that subsequent requests from that IP are immediately dropped at Phase 1 by `Rule 20001` before any application code executes.
+
+### Step 6: Prove Direct Origin Bypass Defeat
+In a terminal, attempt to query the origin laptop directly:
+```bash
 curl -m 3 http://192.168.1.20:3000/
-# Result: Connection timed out (Packets dropped by UFW!)
 ```
+Explain that the request hangs and times out:
+- UFW drops packets at the network layer.
+- Even if routed locally, the Nginx Origin-Guard rejects requests lacking the `X-WAF-Origin-Secret` header token.
 
 ---
 
-## 5. Test Suite & Telemetry Tooling
+## 6. Automated Purple-Team Test Suite Reference
 
-### Automated Attack Simulation (`demo-attacks.sh`)
+[`scripts/purple-team-suite.py`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/scripts/purple-team-suite.py) exercises 13 structured test scenarios:
 
-[`scripts/demo-attacks.sh`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/scripts/demo-attacks.sh) uses standard `curl` to evaluate the WAF against 5 distinct scenarios:
-
-| Test # | Attack Classification | Tested Target Endpoint | Target Mechanism | Expected Response |
-| :---: | :--- | :--- | :--- | :---: |
-| **1** | **Benign Baseline** | `GET /` | Clean HTTP navigation | **`200 OK`** |
-| **2** | **SQL Injection (SQLi)** | `GET /rest/products/search?q='%20OR%201=1--` | Libinjection / Tautology | **`403 Forbidden`** |
-| **3** | **Cross-Site Scripting (XSS)** | `GET /?q=<script>alert(1)</script>` | Script tag injection | **`403 Forbidden`** |
-| **4** | **Path Traversal / LFI** | `GET /?file=../../../../etc/passwd` | Directory climb to system file | **`403 Forbidden`** |
-| **5** | **Command Injection (RCE)** | `GET /?cmd=;cat%20/etc/passwd` | Shell separator & Unix utility | **`403 Forbidden`** |
-
-#### Sample Script Output:
-```text
-==================================================================================
-           OWASP ModSecurity Core Rule Set (CRS) Attack Simulation Suite          
-==================================================================================
-Target Perimeter Gateway: http://192.168.1.10:80
-Execution Timestamp:      2026-11-12 12:15:00 EST
-----------------------------------------------------------------------------------
-Running automated attack suite...
-
-  [1/5] Testing: Benign Baseline Request ... PASS (Got HTTP 200, expected 200)
-  [2/5] Testing: SQL Injection (SQLi) ... PASS (Got HTTP 403, expected 403)
-  [3/5] Testing: Reflected XSS ... PASS (Got HTTP 403, expected 403)
-  [4/5] Testing: Path Traversal / LFI ... PASS (Got HTTP 403, expected 403)
-  [5/5] Testing: Command Injection (RCE) ... PASS (Got HTTP 403, expected 403)
-
-==================================================================================
-                                TEST RESULTS SUMMARY                              
-==================================================================================
-ID   | Attack Vector              | Target Path / Payload            | Expected | Actual | Result
-----------------------------------------------------------------------------------
-1    | Benign Baseline Request    | /                                | 200      | 200    | PASS
-2    | SQL Injection (SQLi)       | /rest/products/search?q='%20O... | 403      | 403    | PASS
-3    | Reflected XSS              | /?q=<script>alert(1)</script>    | 403      | 403    | PASS
-4    | Path Traversal / LFI       | /?file=../../../../etc/passwd    | 403      | 403    | PASS
-5    | Command Injection (RCE)    | /?cmd=;cat%20/etc/passwd         | 403      | 403    | PASS
-----------------------------------------------------------------------------------
-Total Executed: 5 | Passed: 5 | Failed: 0
-
-✓ ALL WAF TEST SUITES PASSED SUCCESSFULLY!
-```
+| ID | Attack Scenario | Category | CWE | Expected | Target Verification |
+| :---: | :--- | :--- | :---: | :---: | :--- |
+| **01** | Benign HTTPS Homepage | Baseline | N/A | `200` | Verifies TLS termination & clean reverse proxy pass |
+| **02** | Benign REST API Query | Baseline | N/A | `200` | Validates API routing without false positives |
+| **03** | Classic SQL Injection | SQLi | CWE-89 | `403` | Libinjection detects boolean tautology (`' OR 1=1--`) |
+| **04** | Obfuscated Comment-Split SQLi | SQLi | CWE-89 | `403` | CRS PL2 catches inline comment evasion (`/*!50000UNION*/`) |
+| **05** | Reflected XSS | XSS | CWE-79 | `403` | Script tag filter intercepts `<script>alert(1)</script>` |
+| **06** | SVG Event-Handler XSS | XSS | CWE-79 | `403` | Catches HTML5 vector `<svg/onload=alert(1)>` |
+| **07** | Standard Path Traversal / LFI | Traversal | CWE-22 | `403` | Blocks directory climb `../../../../etc/passwd` |
+| **08** | Double-URL Encoded LFI | Traversal | CWE-22 | `403` | CRS multi-decode defeats `%252e%252e%252f` evasion |
+| **09** | OS Command Injection (RCE) | RCE | CWE-78 | `403` | Semicolon chaining `;cat /etc/passwd` blocked |
+| **10** | Log4Shell JNDI Header Injection | RCE | CWE-502 | `403` | Header inspection catches `${jndi:ldap://...}` |
+| **11** | Custom Virtual Patch | Virtual Patch | CWE-548 | `403` | Custom Rule `20002` blocks `/ftp` directory listing |
+| **12** | Stateful Login Brute-Force Burst | Rate Limit | CWE-307 | `429` | Rule `20003` throttles burst after 5 rapid login POSTs |
+| **13** | Direct-to-Origin Bypass | Anti-Bypass | CWE-602 | `0/403` | Direct origin connection dropped by UFW / Origin-Guard |
 
 ---
 
-### Real-Time Audit Log Parser (`parse-audit-logs.py`)
+## 7. Operational Troubleshooting & Runbook
 
-ModSecurity produces complex JSON serial audit logs. [`scripts/parse-audit-logs.py`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/scripts/parse-audit-logs.py) parses these records using only the Python standard library.
+### Q1: The browser displays a TLS certificate warning.
+The lab utilizes a custom Root CA generated by `scripts/generate-certs.sh`. To eliminate browser warnings during classroom demos:
+- **macOS:** Double click `waf/certs/rootCA.crt` -> Add to Keychain -> Always Trust.
+- **Windows:** Double click `waf/certs/rootCA.crt` -> Install Certificate -> Trusted Root Certification Authorities.
+- **Linux:** `sudo cp waf/certs/rootCA.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates`.
+- Alternatively, pass `--insecure` to `purple-team-suite.py` or proceed past the browser warning prompt.
 
-#### 1. Live Streaming Mode (`--tail`)
-Continuously monitors `waf/logs/audit.log` and displays an inspection card whenever an attack is blocked:
-
-```text
-================================================================================
-[BLOCKED ATTACK] 2026-11-12 12:15:02 UTC | HTTP Status: 403
-================================================================================
-  Client Source:    192.168.1.50
-  HTTP Target:      GET /rest/products/search?q='%20OR%201=1--
-  Anomaly Score:    5 (Inbound Threshold: 5) | Peak Severity: CRITICAL
-  Triggered CRS Rules:
-    • Rule 942100 [CRITICAL]: SQLi: SQL Injection libinjection detection
-      Matched: ' OR 1=1--
-    • Rule 949110 [CRITICAL]: Anomaly Score Exceeded: Inbound anomaly threshold reached (BLOCK)
---------------------------------------------------------------------------------
-```
-
-#### 2. Summary Telemetry Mode (`--summary`)
-Generates executive security metrics:
-```bash
-python3 scripts/parse-audit-logs.py --summary
-```
-
-```text
-================================================================================
-       OWASP ModSecurity CRS Audit Telemetry & Threat Summary
-================================================================================
-Log File: /home/pi/waf-lab/waf/logs/audit.log
-Analysis Time: 2026-11-12 12:16:00 UTC
---------------------------------------------------------------------------------
-Total Transactions Processed: 5
-Blocked Malicious Requests:   4
-Block Enforcement Rate:       80.0%
---------------------------------------------------------------------------------
-
-Top Client / Attacker IPs:
-  • 192.168.1.50         4 blocked requests
-
-Top Triggered OWASP CRS Rules:
-  • Rule 949110 ( 4x hits) - Anomaly Score Exceeded: Inbound anomaly threshold reached (BLOCK)
-  • Rule 942100 ( 1x hits) - SQLi: SQL Injection libinjection detection
-  • Rule 941100 ( 1x hits) - XSS: Cross-Site Scripting libinjection detection
-  • Rule 930100 ( 1x hits) - Path Traversal / LFI: Directory Traversal attack
-  • Rule 932100 ( 1x hits) - RCE / Command Injection: Unix Shell Command execution
-
-Most Targeted URI Paths:
-  • /rest/products/search?q='%20OR%201=1--                       (1x)
-  • /?q=<script>alert(1)</script>                                (1x)
-  • /?file=../../../../etc/passwd                                (1x)
-  • /?cmd=;cat%20/etc/passwd                                     (1x)
-
-Attack Severity Distribution:
-  • CRITICAL   4 events
-================================================================================
-```
-
----
-
-## 6. Troubleshooting & Operational FAQ
-
-### Q1: I am locked out of the Backend Laptop via SSH after running `harden-firewall.sh`.
-[`backend/harden-firewall.sh`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/backend/harden-firewall.sh) explicitly runs `sudo ufw allow 22/tcp` before enabling the firewall. If your SSH daemon listens on a non-standard port (e.g., 2222), modify the script or run `sudo ufw allow <port>/tcp` directly from the laptop console.
-
-### Q2: Legitimate Juice Shop features show 403 Forbidden errors.
-OWASP Juice Shop contains intentional vulnerabilities that can trigger high-paranoia CRS rules. Ensure you are running at `PARANOIA_LEVEL=1` (set in `.env`) and that [`waf/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/waf/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf) is mounted correctly in `waf/docker-compose.yml`.
-
-### Q3: `waf/logs/audit.log` is empty even after sending attacks.
-1. Check that the container is writing logs: `docker compose logs waf`.
-2. Ensure directory write permissions:
-   ```bash
-   chmod 777 waf/logs
-   touch waf/logs/audit.log
-   chmod 666 waf/logs/audit.log
-   ```
-3. Verify that `MODSEC_AUDIT_ENGINE=RelevantOnly` is active in `.env` / `docker-compose.yml`.
-
-### Q4: How do I protect the Raspberry Pi MicroSD card from write fatigue?
-To write logs strictly to RAM rather than the physical SD card, edit [`waf/docker-compose.yml`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/waf/docker-compose.yml):
+### Q2: How do I protect the Raspberry Pi MicroSD card from write wear?
+Edit [`waf/docker-compose.yml`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/waf/docker-compose.yml):
 ```yaml
-# Comment out the physical volume mount:
+# 1. Comment out the physical volume mount:
 # - ./logs:/var/log/modsecurity
 
-# Uncomment the tmpfs mount:
+# 2. Uncomment the tmpfs RAM mount:
 tmpfs:
   - /var/log/modsecurity:rw,noexec,nosuid,size=64m
 ```
-Restart the container with `docker compose up -d`. Note that logs stored in `tmpfs` will be cleared on container restart or system reboot.
+Restart the container with `docker compose up -d`. All audit logs will reside in RAM.
+
+### Q3: Legitimate Juice Shop features show 403 Forbidden errors.
+OWASP Juice Shop contains intentional vulnerabilities that can trigger strict CRS rules. Ensure you are running at `PARANOIA_LEVEL=2` in `.env` and that [`waf/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/waf/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf) is mounted.
+
+### Q4: I am locked out of the Origin Laptop via SSH.
+[`backend/harden-firewall.sh`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/backend/harden-firewall.sh) explicitly runs `sudo ufw allow 22/tcp` before enabling the firewall. If your SSH daemon listens on a custom port (e.g. 2222), modify the script or run `sudo ufw allow <port>/tcp` from the local console.
 
 ---
 
 ## License
 
-This educational laboratory is distributed under the MIT License. OWASP Juice Shop and OWASP Core Rule Set are protected under their respective open-source licenses.
+Distributed under the MIT License. OWASP Juice Shop and OWASP ModSecurity Core Rule Set are protected under their respective open-source licenses.

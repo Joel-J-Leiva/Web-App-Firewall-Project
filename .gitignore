@@ -1,5 +1,5 @@
 # ==============================================================================
-# Git Ignore Rules - WAF Lab
+# Git Ignore Rules - WAF & SOC Security Lab
 # ==============================================================================
 
 # Local Environment & Secrets
@@ -8,11 +8,23 @@
 .env.local
 !.env.example
 
-# WAF Audit & Execution Logs
+# Cryptographic Keys and TLS Certificates
+waf/certs/*
+!waf/certs/.gitkeep
+*.key
+*.crt
+*.pem
+*.csr
+
+# WAF Audit and Execution Logs
 waf/logs/
 *.log
 
-# Python Cache & Virtual Environments
+# Automated Assessment Reports
+reports/*
+!reports/.gitkeep
+
+# Python Artifacts & Virtual Environments
 __pycache__/
 *.py[cod]
 *$py.class
@@ -22,7 +34,7 @@ __pycache__/
 env/
 venv/
 
-# Operating System Artifacts
+# Operating System Metadata & Artifacts
 .DS_Store
 .DS_Store?
 ._*
