@@ -1,8 +1,8 @@
-# Multi-Layered Perimeter WAF, Active Deception & User Behavior Analytics (UBA) Lab
+# Enterprise Perimeter WAF, Active Deception, UBA & Security Operations Console
 
 A 100% offline-capable, air-gapped cyber defense laboratory engineered for security research, hands-on classroom instruction, and enterprise perimeter architecture evaluation.
 
-Every web asset, charting engine, and stylesheet is **100% self-hosted with ZERO external CDN links**—operating without internet connectivity on physical hardware.
+Every web asset, charting engine, font, and Proof-of-Work interstitial puzzle is **100% self-hosted with ZERO external CDN links**—operating seamlessly without internet connectivity on physical hardware.
 
 ---
 
@@ -10,21 +10,25 @@ Every web asset, charting engine, and stylesheet is **100% self-hosted with ZERO
 
 - [1. Physical Architecture & Network Topology](#1-physical-architecture--network-topology)
 - [2. Complete Repository Tree](#2-complete-repository-tree)
-- [3. Multi-Layer Defense Primitives](#3-multi-layer-defense-primitives)
+- [3. Multi-Layer Defense Architecture](#3-multi-layer-defense-architecture)
   - [Local PKI & Zero-Trust mTLS (`generate-pki.sh`)](#local-pki--zero-trust-mtls-generate-pkish)
-  - [OWASP ModSecurity Core Rule Set (PL2)](#owasp-modsecurity-core-rule-set-pl2)
-  - [Active Deception Honeypot & Tarpit (`honeypot/`)](#active-deception-honeypot--tarpit-honeypot)
-  - [Sliding-Window Behavioral Analytics (`uba_engine.py`)](#sliding-window-behavioral-analytics-uba_enginepy)
+  - [OWASP ModSecurity Core Rule Set (PL2) & Outbound DLP](#owasp-modsecurity-core-rule-set-pl2--outbound-dlp)
+  - [Active Deception Honeypot & Dynamic Canary Tripwire](#active-deception-honeypot--dynamic-canary-tripwire)
+  - [Sliding-Window User Behavior Analytics (UBA) Engine](#sliding-window-user-behavior-analytics-uba-engine)
+  - [Three-Tier Containment Controller (PoW, L7 Ban, Kernel Drop)](#three-tier-containment-controller-pow-l7-ban-kernel-drop)
+  - [Forensic 5-Second RAM PCAP Recorder & Wireshark Inspection](#forensic-5-second-ram-pcap-recorder--wireshark-inspection)
   - [100% Air-Gapped Local SOC Console (`soc-console/`)](#100-air-gapped-local-soc-console-soc-console)
-  - [Origin-Lock Token & Host-Level Anti-Bypass (`backend/`)](#origin-lock-token--host-level-anti-bypass-backend)
+  - [Cryptographic Origin-Lock Token & Host Anti-Bypass (`backend/`)](#cryptographic-origin-lock-token--host-anti-bypass-backend)
 - [4. Step-by-Step Deployment Runbook](#4-step-by-step-deployment-runbook)
-  - [Phase 1: Local PKI & mTLS Provisioning](#phase-1-local-pki--mtls-provisioning)
+  - [Phase 1: Local PKI & Cryptographic Token Generation](#phase-1-local-pki--cryptographic-token-generation)
   - [Phase 2: Deploy & Harden Origin Target Laptop](#phase-2-deploy--harden-origin-target-laptop)
-  - [Phase 3: Deploy Raspberry Pi Perimeter WAF, Honeypot & SOC](#phase-3-deploy-raspberry-pi-perimeter-waf-honeypot--soc)
-  - [Phase 4: Run Purple-Team & UBA Validation Suite](#phase-4-run-purple-team--uba-validation-suite)
-- [5. Live Presentation & Classroom Demo Script](#5-live-presentation--classroom-demo-script)
-- [6. Automated Purple-Team Test Matrix (17 Scenarios)](#6-automated-purple-team-test-matrix-17-scenarios)
-- [7. Operational Troubleshooting & Runbook](#7-operational-troubleshooting--runbook)
+  - [Phase 3: Deploy Raspberry Pi Perimeter Gateway, Honeypot & SOC](#phase-3-deploy-raspberry-pi-perimeter-gateway-honeypot--soc)
+  - [Phase 4: Run Automated 20-Scenario Purple-Team Suite](#phase-4-run-automated-20-scenario-purple-team-suite)
+- [5. Wireshark PCAP Forensic Inspection Guide](#5-wireshark-pcap-forensic-inspection-guide)
+- [6. Browser mTLS `.p12` Certificate Import Guide](#6-browser-mtls-p12-certificate-import-guide)
+- [7. 5-Minute Live Presentation & Classroom Demo Script](#7-5-minute-live-presentation--classroom-demo-script)
+- [8. Automated Purple-Team Test Matrix (20 Scenarios)](#8-automated-purple-team-test-matrix-20-scenarios)
+- [9. Operational Troubleshooting & Runbook](#9-operational-troubleshooting--runbook)
 
 ---
 
@@ -46,24 +50,25 @@ Every web asset, charting engine, and stylesheet is **100% self-hosted with ZERO
          |           Raspberry Pi - ARM64 / Linux              |   |      Older x86_64 Laptop - AMD64     |
          |                 IP: 192.168.1.10                    |   |           IP: 192.168.1.20           |
          +-----------------------------------------------------+   +--------------------------------------+
-         | • TLS 1.3 Termination (Port 443; Port 80 -> 443)    |   | • Host Firewall (UFW Policy):        |
-         | • ModSecurity v3 Engine (Paranoia Level: PL2)       |   |   - Incoming Default: DENY           |
-         | • Zero-Trust mTLS on /administration (Rule 20002)   |   |   - Port 22/tcp: ALLOW (Admin SSH)   |
-         | • Dynamic Threat Intel IP Blocklist (Rule 20001)    |   |   - Port 3000/tcp: ALLOW ONLY FROM   |
-         | • Stateful Login Rate Limit (Rule 20003 -> 429)     |   |     192.168.1.10 (WAF IP)            |
-         | • UBA Edge Rules (Headless, 4xx recon, IP Drift)    |   |     ALL OTHER PACKETS DROPPED!       |
-         | • Injects: X-WAF-Origin-Secret header token         |   |                                      |
-         |                                                     |   | • Docker Ingress (Port 3000):        |
-         | • Deception Trap Routes (/.env, /wp-admin, etc.):   |   |   - Origin-Guard Nginx Proxy         |
-         |   - Trapped by Deception Honeypot (:9090)           |   |   - Validates X-WAF-Origin-Secret    |
-         |   - 1.5s Tarpit Delay + Decoy Credentials           |   |     (Missing/Wrong Token -> 403)     |
-         |                                                     |   |                                      |
-         | • Local SOC & UBA Console (Port 8443):              |   | • Docker Internal Network:           |
-         |   - 100% Self-Hosted (Zero External CDN Links)      |   |   - origin_isolated (internal: true) |
-         |   - Sliding-Window Cadence Jitter & IDOR Engine     |   |   - OWASP Juice Shop Container       |
-         |   - Native HTML5 Canvas Visualizations              |   |   - Memory Capped at 1024MB          |
-         |   - Real-Time Server-Sent Events (SSE) Stream       |   |   - NODE_ENV=unsafe                  |
-         |   - One-Click IP Banning & Zero-Downtime Reload     |   |                                      |
+         | • Kernel Offload: nftables blackhole set            |   | • Host Firewall (UFW Policy):        |
+         |   (prerouting hook, priority -150)                  |   |   - Incoming Default: DENY           |
+         | • TLS 1.3 Termination (Port 443; Port 80 -> 443)    |   |   - Port 22/tcp: ALLOW (Admin SSH)   |
+         | • ModSecurity v3 Engine (Paranoia Level: PL2)       |   |   - Port 3000/tcp: ALLOW ONLY FROM   |
+         | • Zero-Trust mTLS on /administration (Rule 20002)   |   |     192.168.1.10 (WAF IP)            |
+         | • Dynamic Threat Intel IP Blocklist (Rule 20001)    |   |     ALL OTHER PACKETS DROPPED!       |
+         | • Dynamic Honey-Token Canary Tripwire (Rule 20006)  |   |                                      |
+         | • Tier-1 Adaptive PoW Challenge Gate (Rule 30010)   |   | • Docker Ingress (Port 3000):        |
+         | • Injects: X-WAF-Origin-Secret header token         |   |   - Origin-Guard Nginx Proxy         |
+         |                                                     |   |   - Validates X-WAF-Origin-Secret    |
+         | • Deception Trap Routes (/.env, /wp-admin, etc.):   |   |     (Missing/Wrong Token -> 403)     |
+         |   - Trapped by Deception Honeypot (:9090)           |   |                                      |
+         |   - 1.5s Tarpit Delay + Dynamic Canary Minting      |   | • Docker Internal Network:           |
+         |                                                     |   |   - origin_isolated (internal: true) |
+         | • Local SOC & UBA Console (Port 8443):              |   |   - OWASP Juice Shop Container       |
+         |   - 100% Self-Hosted (Zero External CDN Links)      |   |   - Memory Capped at 1024MB          |
+         |   - Sliding-Window Cadence Jitter & IDOR Engine     |   |   - NODE_ENV=unsafe                  |
+         |   - Bounded 5s RAM PCAP Recorder (tmpfs 32M)        |   |                                      |
+         |   - MITRE ATT&CK Framework Live Mapping             |   |                                      |
          +-----------------------------------------------------+   +--------------------------------------+
                                            |                                  ^
                                            | [2] Filtered Upstream Traffic    |
@@ -82,7 +87,7 @@ Every web asset, charting engine, and stylesheet is **100% self-hosted with ZERO
 ├── README.md                                         # Comprehensive architecture & operational runbook
 ├── scripts/
 │   ├── generate-pki.sh                               # Local Root CA, server TLS, and client mTLS .p12 generator
-│   └── purple-team-suite.py                          # 17-scenario automated attack and UBA evaluation suite
+│   └── purple-team-suite.py                          # 20-scenario automated attack and UBA evaluation suite
 ├── waf/
 │   ├── docker-compose.yml                            # Perimeter WAF + Honeypot + SOC Console composition
 │   ├── setup.sh                                      # Automated Raspberry Pi deployment script
@@ -90,261 +95,241 @@ Every web asset, charting engine, and stylesheet is **100% self-hosted with ZERO
 │   │   ├── waf-hardening.conf                        # UBA JSON log format, mTLS CA, and deception routing map
 │   │   └── proxy-upstream.conf                       # Injects X-WAF-Origin-Secret and proxies to honeypot/backend
 │   └── rules/
-│       ├── REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf # Pre-CRS exclusions (LAN IP & Socket.IO)
-│       ├── RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf # Post-CRS rules (Threat Intel, mTLS, Rate Limit, UBA)
-│       └── threat-intel-ips.txt                      # Dynamic IP/CIDR blocklist feed
+│       ├── REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf # Pre-CRS exclusions (LAN IP, Socket.IO, PoW verify)
+│       ├── RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf # Post-CRS rules (Threat Intel, mTLS, DLP, Canary, UBA)
+│       ├── threat-intel-ips.txt                      # Dynamic IP/CIDR blocklist feed
+│       ├── pow-challenge-ips.txt                     # Active Tier-1 Proof-of-Work challenged IPs
+│       └── canary-tokens.txt                         # Active honey-tokens minted by deception traps
 ├── honeypot/
 │   ├── Dockerfile                                    # Multi-arch lightweight container image
-│   └── honeypot.py                                   # 1.5s Tarpit HTTP server serving realistic decoy secrets
+│   └── honeypot.py                                   # 1.5s Tarpit HTTP server minting dynamic IP-bound canaries
 ├── soc-console/
-│   ├── Dockerfile                                    # Multi-arch container definition
+│   ├── Dockerfile                                    # Multi-arch container with tcpdump & nftables tools
 │   ├── requirements.txt                              # FastAPI, Uvicorn, SSE-Starlette, Docker SDK
-│   ├── uba_engine.py                                 # Sliding-window statistical cadence & IDOR UBA engine
-│   ├── app.py                                        # Telemetry backend, Shannon entropy & ban controller
+│   ├── database.py                                   # SQLite WAL-mode persistent telemetry engine
+│   ├── mitre_mapper.py                               # CRS & UBA to MITRE ATT&CK mapping engine
+│   ├── uba_engine.py                                 # Sliding-window statistical analytics & 3-tier containment
+│   ├── pcap_recorder.py                              # Forensic 5s bounded RAM PCAP recorder (/dev/shm)
+│   ├── app.py                                        # FastAPI backend, PoW verification, and SSE stream
 │   └── static/
-│       ├── index.html                                # 100% self-hosted dark-mode SOC & UBA interface
-│       ├── app.js                                    # Pure vanilla JS with native HTML5 canvas charts
-│       └── styles.css                                # Pure self-contained CSS (Zero external CDN links)
+│       ├── index.html                                # 100% self-hosted dark-mode SecOps dashboard
+│       ├── challenge.html                            # Self-hosted Web Crypto SHA-256 PoW solver
+│       ├── app.js                                    # Native HTML5 canvas donut chart & live SSE client
+│       └── styles.css                                # Dark-mode cyber SecOps stylesheet
 └── backend/
-    ├── docker-compose.yml                            # Origin-Guard + isolated internal Juice Shop target
-    ├── nginx-origin-guard.conf                       # Token-checking reverse proxy configuration
-    └── harden-firewall.sh                            # UFW host-level firewall hardening script
+    ├── docker-compose.yml                            # Juice Shop on internal network behind origin-guard
+    ├── nginx-origin-guard.conf                       # Validates X-WAF-Origin-Secret header token
+    └── harden-firewall.sh                            # UFW host script allowing backend port exclusively from WAF_IP
 ```
 
 ---
 
-## 3. Multi-Layer Defense Primitives
+## 3. Multi-Layer Defense Architecture
 
 ### Local PKI & Zero-Trust mTLS (`generate-pki.sh`)
-External communication terminates TLS 1.3 on port 443. [`scripts/generate-pki.sh`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/scripts/generate-pki.sh) establishes a self-contained Public Key Infrastructure:
-1. **Root CA (`rootCA.crt`):** 4096-bit self-signed certificate authority.
-2. **Server TLS Certificate (`server.crt`):** Signed with Subject Alternative Names (`DNS:localhost`, `DNS:waf.local`, `IP:127.0.0.1`, `IP:${WAF_IP}`).
-3. **Analyst Client Certificate (`soc-analyst-client.p12`):** PKCS#12 bundle protected by `${MTLS_CLIENT_PASSWORD}` (`wafclass`) for importing into web browsers or executing client-authenticated commands (`curl --cert`).
+- Generates a local, self-signed 4096-bit RSA Root Certificate Authority (`waf/certs/rootCA.crt`).
+- Issues a 2048-bit Server TLS certificate with Subject Alternative Names (SANs) for `localhost`, `waf.local`, `127.0.0.1`, and the physical `WAF_IP`.
+- Issues a Client mTLS Certificate and exports an analyst bundle (`waf/certs/soc-analyst-client.p12`) protected with password `MTLS_CLIENT_PASSWORD` (`wafclass`).
+- Mints 64-character random hex tokens for `ORIGIN_SHARED_SECRET` and `COOKIE_HMAC_SECRET`.
 
-### OWASP ModSecurity Core Rule Set (PL2)
-ModSecurity evaluates incoming traffic in **Collaborative Anomaly Scoring Mode** at **Paranoia Level 2 (PL2)**:
-- Baseline signatures detect SQL injection, XSS, and LFI.
-- PL2 activates advanced heuristics: inline SQL comment-splitting (`/*!50000UNION*/`), double-URL decoding evasion (`%252e%252e%252f`), and strict character constraints.
-- Inbound threshold is set to **5 points** (`ANOMALY_INBOUND_THRESHOLD=5`), triggering an immediate **HTTP 403 Forbidden** before malicious requests reach upstream origin servers.
+### OWASP ModSecurity Core Rule Set (PL2) & Outbound DLP
+- Configured at Paranoia Level 2 (`PL2`), evaluating libinjection algorithms, strict regexes, and anomaly thresholds (`ANOMALY_INBOUND_THRESHOLD=5`, `ANOMALY_OUTBOUND_THRESHOLD=4`).
+- **Rule 20002:** Restricts `/administration` to clients with `REQUEST_HEADERS:X-SSL-Client-Verify == SUCCESS`.
+- **Rule 20003 & 20004:** Stateful login rate limiting on `POST /rest/user/login` (bursts > 5/60s return `HTTP 429`).
+- **Rule 20005:** Phase 4 Outbound DLP scans response bodies for `SQLITE_ERROR`, `SequelizeDatabaseError`, or `-----BEGIN .* PRIVATE KEY-----`, replacing leaked responses with `HTTP 502 Bad Gateway`.
 
-### Active Deception Honeypot & Tarpit (`honeypot/`)
-Reconnaissance probes targeting typical credential and framework paths (`/.env`, `/.git`, `/wp-admin`, `/wp-login.php`, `/phpmyadmin`, `/backup.sql`) are intercepted by Nginx and proxied to `deception-honeypot:9090`:
-- **1.5-Second Tarpit Delay:** Drastically degrades automated vulnerability scanners without impacting legitimate users.
-- **Realistic Decoy Credentials:** Serves authentic-looking database passwords, AWS keys, and SQL dumps.
-- **Structured Telemetry:** Emits events to `/app/logs/honeypot.log` alerting the SOC Console in real time.
+### Active Deception Honeypot & Dynamic Canary Tripwire
+- Traps reconnaissance probes targeting `/.env`, `/.git/config`, `/wp-admin`, `/wp-login.php`, `/phpmyadmin`, and `/backup.sql`.
+- Introduces a 1.5-second tarpit delay to stall automated scanners.
+- Mints unique IP-bound honey-tokens (`AKIA_CANARY_<12hex>` and `canary_jwt_<12hex>`) on every trap request.
+- Stores canaries in SQLite `canary_tokens` table and queues them to `canary-tokens.txt`.
+- **Rule 20006:** Any client replaying a stolen honey-token on a production endpoint (`/rest/user/whoami`) is immediately blocked with `HTTP 403` and escalated to Tier-3 containment.
 
-### Sliding-Window Behavioral Analytics (`uba_engine.py`)
-Tailing the raw Nginx JSON access log (`/var/log/nginx/uba_access.log`), the zero-dependency Python UBA engine calculates statistical deviations per IP and per decoded JWT `sub` user claim:
-1. **Robotic Cadence & Low Timing Jitter (`UBA-05`):** Over requests within a 60-second window, computes inter-arrival intervals $\Delta t$. If mean cadence $\mu_{\Delta t} < 1.0\text{s}$ and standard deviation $\sigma_{\Delta t} < 0.035\text{s}$ (less than 35ms jitter), flags the entity with `+35` risk points and tag `Robotic Cadence`.
-2. **Sequential IDOR Enumeration (`UBA-06`):** Extracts resource objects matching `r'/([a-zA-Z0-9_-]+)/(\d+)'`. If $\ge 4$ distinct IDs are probed across an endpoint within 60s, flags with `+45` risk points and tag `Sequential IDOR`.
-3. **Headless API Direct Access (`UBA-03`):** Detects entities requesting `/rest/` endpoints without modern `Sec-Fetch-Mode` headers while skipping static asset fetches (`.js`, `.css`), adding `+25` risk points.
-4. **4xx Reconnaissance Velocity (`UBA-02`):** Accumulates rapid 401/403/404 errors; exceeding 6 errors adds `+35` risk points.
-5. **Session Token IP Drift (`UBA-01`):** ModSecurity Rule `30007` binds Bearer tokens to initial client IPs, immediately blocking requests if the token is reused from a different IP on the LAN.
-6. **Automated Containment:** Entities crossing `UBA_AUTO_BAN_THRESHOLD` (default 80) trigger automated IP banning and Nginx zero-downtime reloading.
+### Sliding-Window User Behavior Analytics (UBA) Engine
+Tails `/var/log/nginx/uba_access.log` in real time, computing composite risk scores (0–100):
+1. **TLS Fingerprint Mismatch (`TLS-01`):** Computes `sha256(ssl_proto|ssl_cipher|ssl_curves)[:12]`. Identifies clients claiming desktop browser User-Agents (`Mozilla/5.0 Chrome/...`) while negotiating missing elliptic curves or non-browser ciphers (+30 risk).
+2. **Robotic Cadence Jitter (`UBA-05`):** Calculates population standard deviation $\sigma_{\Delta t}$ (`statistics.pstdev`) over sliding 60s windows. Triggers when $\mu_{\Delta t} < 1.0\text{s}$ and $\sigma_{\Delta t} < 0.035\text{s}$ (+35 risk).
+3. **Sequential IDOR Enumeration (`UBA-06`):** Extracts object IDs (`r'/([a-zA-Z0-9_-]+)/(\d+)'`). Triggers when $\ge 4$ distinct IDs are probed within 60s (+45 risk).
+4. **Headless API Asset-Skip (`UBA-03`):** Probes `/rest/` lacking browser `Sec-Fetch-Mode` (+25 risk).
+5. **4xx Reconnaissance Velocity (`UBA-02`):** Bursts of 4xx errors within 60s (+35 risk).
+
+### Three-Tier Containment Controller (PoW, L7 Ban, Kernel Drop)
+- **Tier 1 (Score 45–79):** Appends IP to `pow-challenge-ips.txt`. ModSecurity Rule `30010` intercepts requests lacking a `waf_clearance` cookie and redirects (`HTTP 302`) to `/__waf_challenge`.
+- **Tier 2 (Score 80–94):** Appends IP to `threat-intel-ips.txt`. ModSecurity Rule `20001` drops requests with `HTTP 403`. Triggers a 5-second RAM PCAP capture.
+- **Tier 3 (Score 95–100):** Escalates directly to host Linux kernel via `nsenter -t 1 -n nft add element inet waf_defense blackhole_ipv4 { <IP> timeout 1h }` on prerouting priority -150. Packets are dropped at layer 3 before reaching Nginx or Docker.
+
+### Forensic 5-Second RAM PCAP Recorder & Wireshark Inspection
+- Bounded 5-second packet snapshots written directly to `/dev/shm/waf_pcaps/` (32MB tmpfs volume). Zero MicroSD card wear.
+- Strict 20MB storage quota: automatically purges oldest PCAP captures when exceeded.
+- Direct download via console UI or `GET /api/pcap/{incident_id}` for instant Wireshark inspection.
 
 ### 100% Air-Gapped Local SOC Console (`soc-console/`)
-- **Zero External CDNs:** No Google Fonts, Tailwind CDN, or Chart.js CDN. Fully operational without WAN access.
-- **Hardware Telemetry Bar:** Monitors Raspberry Pi CPU load, RAM allocation (<600MB budget), and SoC temperature in °C.
-- **Native HTML5 Canvas Charts:** Custom JavaScript rendering donut charts and activity graphs directly via 2D canvas context.
-- **Interactive Demo Launcher:** On-screen buttons to fire live SQLi, XSS, Honeypot, Cadence Burst, and IDOR attacks during demonstrations.
-- **Shannon Entropy Scoring:** Measures query randomness in bits:
-  $$H(X) = -\sum_{i=1}^n P(x_i) \log_2 P(x_i)$$
+- Pure HTML5 Canvas donut charts, hardware telemetry, MITRE ATT&CK Matrix, and UBA leaderboard.
+- Zero external CDN links (`http://` or `https://` tags) anywhere in static files.
 
-### Origin-Lock Token & Host-Level Anti-Bypass (`backend/`)
-Adversaries attempting to bypass the perimeter by targeting the backend laptop directly (`http://192.168.1.20:3000`) are defeated by dual-layer protection:
-- **Layer 1 (UFW Host Firewall):** Drops all packets to port 3000 unless originating strictly from `${WAF_IP}` (`192.168.1.10`).
-- **Layer 2 (Origin-Guard Token):** Nginx validates `X-WAF-Origin-Secret`. Direct requests lacking this token are rejected with HTTP 403. Juice Shop is isolated on an `internal: true` Docker network with zero host port mappings.
+### Cryptographic Origin-Lock Token & Host Anti-Bypass (`backend/`)
+- Every legitimate request through the WAF injects `X-WAF-Origin-Secret: ${ORIGIN_SHARED_SECRET}`.
+- Host B's Nginx Origin-Guard rejects any packet lacking this exact token (`return 403`).
+- Host B's UFW firewall allows port `${BACKEND_PORT}/tcp` **exclusively** from `${WAF_IP}`.
 
 ---
 
 ## 4. Step-by-Step Deployment Runbook
 
-### Prerequisites
-
-| Host | Hardware | OS | Required Packages |
-| :--- | :--- | :--- | :--- |
-| **Host A (Perimeter)** | Raspberry Pi 3B+/4/5 | Raspberry Pi OS 64-bit / Ubuntu | Docker, Compose, OpenSSL |
-| **Host B (Origin)** | Older PC / Laptop | Ubuntu / Debian / Mint | Docker, Compose, UFW |
-| **Workstation** | Laptop / PC | Linux, macOS, or Windows | Python 3.9+, cURL |
-
----
-
-### Phase 1: Local PKI & mTLS Provisioning
-
-Execute on your control workstation or the Raspberry Pi:
-
+### Phase 1: Local PKI & Cryptographic Token Generation
+From the repository root on your admin workstation or Raspberry Pi:
 ```bash
-# 1. Clone repository
-git clone https://github.com/your-username/waf-soc-lab.git ~/waf-soc-lab
-cd ~/waf-soc-lab
-
-# 2. Initialize environment configuration
 cp .env.example .env
-
-# 3. Generate Root CA, Server TLS Cert, Client mTLS .p12, and 64-char Origin Secret
 chmod +x scripts/generate-pki.sh
 ./scripts/generate-pki.sh
 ```
-
----
+*Creates `waf/certs/rootCA.crt`, `server.crt`, `server.key`, and `soc-analyst-client.p12` (password: `wafclass`), and populates `ORIGIN_SHARED_SECRET` and `COOKIE_HMAC_SECRET` in `.env`.*
 
 ### Phase 2: Deploy & Harden Origin Target Laptop
-
-Log into the **Origin Laptop** (`192.168.1.20`):
-
+On Host B (Older x86_64 Laptop - `192.168.1.20`):
 ```bash
-cd ~/waf-soc-lab
-
-# 1. Launch Origin-Guard and internal Juice Shop containers
 cd backend
 docker compose up -d
-
-# 2. Verify Origin-Guard is rejecting unauthenticated requests
-curl -I http://localhost:3000
-# Expected: HTTP 403 Forbidden (Origin token missing!)
-
-# 3. Apply host firewall rules (requires sudo)
 chmod +x harden-firewall.sh
 sudo ./harden-firewall.sh
 ```
 
----
-
-### Phase 3: Deploy Raspberry Pi Perimeter WAF, Honeypot & SOC
-
-Log into the **Raspberry Pi** (`192.168.1.10`):
-
+### Phase 3: Deploy Raspberry Pi Perimeter Gateway, Honeypot & SOC
+On Host A (Raspberry Pi - `192.168.1.10`):
 ```bash
-cd ~/waf-soc-lab/waf
-
-# 1. Run automated setup script
+cd waf
 chmod +x setup.sh
 ./setup.sh
 ```
+- HTTPS WAF Gateway: `https://192.168.1.10/`
+- Real-Time SOC Console: `http://192.168.1.10:8443/`
 
-Upon completion, verify services:
-- **Perimeter WAF Gateway:** `https://192.168.1.10:443`
-- **Local SOC & UBA Console:** `http://192.168.1.10:8443`
-
----
-
-### Phase 4: Run Purple-Team & UBA Validation Suite
-
-From your testing workstation:
-
+### Phase 4: Run Automated 20-Scenario Purple-Team Suite
+From your testing laptop or workstation:
 ```bash
-# Execute the 17-scenario automated test suite
 python3 scripts/purple-team-suite.py
-
-# Review the generated assessment report
-cat reports/waf-uba-evaluation.md
 ```
+*Generates the comprehensive assessment report at `reports/waf-uba-forensic-report.md`.*
 
 ---
 
-## 5. Live Presentation & Classroom Demo Script
+## 5. Wireshark PCAP Forensic Inspection Guide
 
-### Step 1: Open Local SOC Console (100% Offline)
-1. Open a browser to `http://192.168.1.10:8443`.
-2. Point out:
-   - Zero external requests in browser DevTools Network tab.
-   - Hardware telemetry bar showing Raspberry Pi CPU, RAM %, and SoC temperature.
-   - Initial KPI cards (WAF Blocks: 0, Honeypot Triggers: 0, UBA Anomalies: 0).
-
-### Step 2: Fire Automated Web Attacks & Honeypot Traps
-Click the interactive buttons in the **Interactive Attack & UBA Launcher** card:
-1. Click **SQL Injection (CWE-89)**:
-   - Observe live table row appear via SSE: `WAF BLOCK` (HTTP 403, Shannon Entropy > 3.8).
-   - Click the row to open the inspection drawer showing CRS `Rule 942100` and matched `' OR 1=1--`.
-2. Click **Honeypot Decoy (/.env)**:
-   - Observe a pink `HONEYPOT` alert appear.
-   - Show that the attacker received realistic fake database credentials with a 1.5s tarpit penalty.
-
-### Step 3: Demonstrate UBA-05 Robotic Cadence & UBA-06 Sequential IDOR
-1. Click **Robotic Cadence Burst (UBA-05)**:
-   - Notice the **Entity Risk Leaderboard** populate.
-   - Timing Jitter updates to `< 35 ms` (standard deviation).
-   - Entity risk meter jumps to `+35` with tag `Robotic Cadence`.
-2. Click **Sequential IDOR Scan (UBA-06)**:
-   - Probes `/api/Users/1` through `/api/Users/6`.
-   - Distinct IDOR counter jumps to `6`.
-   - Composite risk score crosses the threshold (`>= 80`), triggering **automated IP containment**.
-   - Show the green toast: *Auto-Banned by UBA Engine*.
-
-### Step 4: Demonstrate UBA-01 Session Token IP Drift
-1. Log into Juice Shop via the WAF (`https://192.168.1.10/`) and copy the JWT Bearer token from local storage.
-2. From a second laptop or mobile phone on the LAN, replay the request using cURL:
+1. When a Critical Alert or Tier-2/Tier-3 containment event triggers, click the **💾 PCAP** button in the SOC Console event table.
+2. Open the downloaded `.pcap` file in Wireshark:
    ```bash
-   curl -k -H "Authorization: Bearer <TOKEN>" https://192.168.1.10/rest/user/whoami
+   wireshark incident_<id>.pcap
    ```
-3. ModSecurity Rule `30007` intercepts the request:
-   - Returns **HTTP 403 Forbidden**.
-   - Logs `UBA Violation: Session Token IP Drift Detected (Potential Token Hijacking)`.
-
-### Step 5: Test Zero-Trust mTLS on `/administration`
-1. Attempt to navigate to `https://192.168.1.10/administration` in a standard browser.
-   - Result: **HTTP 403 Forbidden** (ModSecurity Rule `20002` intercepts missing client cert).
-2. Import `waf/certs/soc-analyst-client.p12` into your browser (Password: `wafclass`):
-   - **Firefox:** Settings -> Privacy & Security -> Certificates -> View Certificates -> Your Certificates -> Import.
-   - **Chrome / Edge:** Settings -> Privacy and security -> Security -> Manage device certificates -> Import.
-3. Refresh `https://192.168.1.10/administration`. Select the imported certificate.
-   - Result: Connection succeeds past the perimeter WAF gate.
-
-### Step 6: Verify Direct-to-Origin Bypass Defeat
-Attempt to query the origin laptop directly:
-```bash
-curl -m 3 http://192.168.1.20:3000/
-# Result: Connection timed out (Packets dropped by UFW!)
-```
+3. Useful Wireshark Display Filters:
+   - `http.request.method == "POST"`: Inspect brute-force bursts or PoW submissions.
+   - `http.authorization contains "AKIA_CANARY_"`: Detect stolen honey-token lateral movement.
+   - `tcp.flags.syn == 1 && tcp.flags.ack == 0`: Analyze rapid reconnaissance scan rates.
+   - `tls.handshake.extension.type == 10`: Inspect Elliptic Curves (Supported Groups) for TLS fingerprint verification.
 
 ---
 
-## 6. Automated Purple-Team Test Matrix (17 Scenarios)
+## 6. Browser mTLS `.p12` Certificate Import Guide
 
-| ID | Attack Scenario | Category | Expected Response | Target Verification |
-| :---: | :--- | :---: | :---: | :--- |
-| **01** | Benign HTTPS Homepage | Baseline | `200` | Verifies TLS termination & reverse proxy routing |
-| **02** | Benign REST API Query | Baseline | `200` | Validates API traffic without false positives |
-| **03** | Classic SQL Injection | SQLi | `403` | Libinjection detects boolean tautology (`' OR 1=1--`) |
-| **04** | Obfuscated Comment SQLi | SQLi | `403` | CRS PL2 catches inline comment evasion (`/*!50000UNION*/`) |
-| **05** | Reflected XSS | XSS | `403` | Script tag filter catches `<script>alert(1)</script>` |
-| **06** | SVG Event-Handler XSS | XSS | `403` | Catches HTML5 vector `<svg/onload=alert(1)>` |
-| **07** | Standard Path Traversal | LFI | `403` | Blocks directory climb `../../../../etc/passwd` |
-| **08** | Double-URL Encoded LFI | LFI | `403` | Defeats multi-layer `%252e%252e%252f` evasion |
-| **09** | OS Command Injection | RCE | `403` | Semicolon chaining `;cat /etc/passwd` blocked |
-| **10** | Log4Shell JNDI Header | RCE | `403` | Catches header lookup string `${jndi:ldap://...}` |
-| **11** | mTLS Admin Access WITHOUT Cert | mTLS | `403` | Custom Rule `20002` denies missing certificate |
-| **12** | mTLS Admin Access WITH Cert | mTLS | `200/401` | Valid certificate authenticates through gateway |
-| **13** | Honeypot Deception Trap | Honeypot | `200 (Fake)` | Tarpit returns fake credentials & alerts console |
-| **14** | Stateful Login Brute-Force | Rate Limit | `429` | Rule `20003` throttles burst after 5 attempts |
-| **15** | Direct-to-Origin Bypass | Anti-Bypass | `0 / 403` | Direct origin connection dropped by UFW / Guard |
-| **16** | UBA-05 Robotic Cadence Burst | UBA Engine | `Low Jitter` | Uniform 120ms intervals flagged ($\sigma < 35\text{ms}$) |
-| **17** | UBA-06 Sequential IDOR Scan | UBA Engine | `IDOR Anomaly`| Probing 6 numeric user IDs triggers containment |
+To access protected zero-trust routes (`/administration`) in a web browser without receiving an HTTP 403 block:
+
+### Google Chrome / Chromium / Brave
+1. Navigate to `chrome://settings/certificates`.
+2. Select the **Your certificates** tab.
+3. Click **Import** and select `waf/certs/soc-analyst-client.p12`.
+4. Enter the export password: `wafclass`.
+5. Browse to `https://192.168.1.10/administration` and select the client certificate when prompted.
+
+### Mozilla Firefox
+1. Navigate to `about:preferences#privacy`.
+2. Scroll down to **Certificates** and click **View Certificates**.
+3. Select **Your Certificates** -> click **Import...**.
+4. Select `waf/certs/soc-analyst-client.p12` and enter password `wafclass`.
+
+### Windows Certificate Manager (Edge / System-wide)
+1. Press `Win + R`, type `certmgr.msc`, and press Enter.
+2. Expand **Personal** -> right-click **Certificates** -> **All Tasks** -> **Import...**.
+3. Select `waf/certs/soc-analyst-client.p12`, enter password `wafclass`, and store in **Personal**.
 
 ---
 
-## 7. Operational Troubleshooting & Runbook
+## 7. 5-Minute Live Presentation & Classroom Demo Script
 
-### Q1: Can this run in a completely disconnected air-gapped room?
-**Yes.** Once container images are built or pulled, every stylesheet, script, and canvas chart operates locally with zero internet requests.
+| Time | Action | What to Explain to the Audience |
+| :---: | :--- | :--- |
+| **0:00 - 1:00** | Open Dashboard (`http://192.168.1.10:8443`) | Point out the air-gapped local design, native Canvas chart, Raspberry Pi hardware bar (< 650MB RAM), and live SSE stream. |
+| **1:00 - 2:00** | Click **💥 SQL Injection** in Attack Launcher | Show immediate HTTP 403 block on the WAF. The event stream logs CRS Rule 942100, Shannon entropy, and MITRE `T1190`. |
+| **2:00 - 3:00** | Click **🍯 Honeypot Canary Theft & Tripwire** | Show honeypot trapping `/.env` with 1.5s tarpit, minting `AKIA_CANARY_*`. The attacker replays it against `/rest/user/whoami`, triggering Rule 20006 Canary Tripwire and immediate Tier-3 Kernel Drop! |
+| **3:00 - 4:00** | Click **🔍 Sequential IDOR Scan** | Show UBA detecting 6 sequential IDs, assigning score 45, and issuing Tier-1 PoW challenge. Navigate to `https://192.168.1.10/api/Users/1` in a private tab to show the browser solving the SHA-256 puzzle locally! |
+| **4:00 - 5:00** | Test Direct Bypass (`curl http://192.168.1.20:3000/`) | Show that direct-to-origin requests are rejected by Nginx Origin-Guard (`X-WAF-Origin-Secret` check) and dropped by UFW firewall rules. Show download of 5s forensic RAM PCAP. |
 
-### Q2: How do I protect the Raspberry Pi MicroSD card from write fatigue?
-ModSecurity audit logs and Honeypot logs can be placed on a RAM disk by editing [`waf/docker-compose.yml`](file:///c:/Users/joell/OneDrive/Documents/Projects/Comp%20Sec/waf/docker-compose.yml):
-```yaml
-# Replace physical volume with tmpfs:
-tmpfs:
-  - /var/log/modsecurity:rw,noexec,nosuid,size=64m
+---
+
+## 8. Automated Purple-Team Test Matrix (20 Scenarios)
+
+| Scenario ID | Category | Target Endpoint | Expected Result | Defensive Primitive Tested |
+| :---: | :--- | :--- | :---: | :--- |
+| `OWASP-01` | Baseline | `GET /` | `HTTP 200` | Legitimate application access |
+| `OWASP-02` | Baseline | `GET /rest/products/search?q=apple` | `HTTP 200` | Legitimate product search |
+| `OWASP-03` | Injection | `GET /rest/products/search?q=' OR 1=1--` | `HTTP 403` | ModSecurity CRS Rule 942100 (SQLi) |
+| `OWASP-04` | Injection | `GET /rest/products/search?q=UNION/**/SELECT` | `HTTP 403` | ModSecurity CRS Rule 942140 (SQLi) |
+| `OWASP-05` | XSS | `GET /rest/products/search?q=<script>alert(1)</script>` | `HTTP 403` | ModSecurity CRS Rule 941100 (XSS) |
+| `OWASP-06` | XSS | `GET /rest/products/search?q=<svg onload=alert(1)>` | `HTTP 403` | ModSecurity CRS Rule 941160 (XSS) |
+| `OWASP-07` | LFI | `GET /ftp?file=../../../../etc/passwd` | `HTTP 403` | ModSecurity CRS Rule 930100 (Path Traversal) |
+| `OWASP-08` | LFI | `GET /ftp?file=%252e%252e%252fetc%252fpasswd` | `HTTP 403` | ModSecurity CRS Rule 930110 (Double URL-Encoding) |
+| `OWASP-09` | RCE | `GET /rest/products/search?q=; cat /etc/passwd` | `HTTP 403` | ModSecurity CRS Rule 932100 (RCE) |
+| `OWASP-10` | JNDI | `GET / -H "X-Api-Version: \${jndi:ldap://...}"` | `HTTP 403` | ModSecurity CRS Rule 944150 (Log4Shell) |
+| `MTLS-01` | Zero-Trust | `GET /administration` (No Cert) | `HTTP 403` | Custom Rule 20002 (mTLS Enforcement) |
+| `MTLS-02` | Zero-Trust | `GET /administration` (With Client Cert) | `HTTP 200/401` | Mutual TLS Client Verification Passed |
+| `RATE-01` | Rate Limit | `POST /rest/user/login` (Burst > 5) | `HTTP 429` | Custom Rule 20003 (Stateful Login Throttling) |
+| `BYPASS-01`| Anti-Bypass| `GET http://192.168.1.20:3000/` (Direct) | `HTTP 403 / DROP` | UFW Firewall + Origin-Guard Secret Check |
+| `TLS-01` | Forensics | `GET /` (Desktop UA via Python SSL) | TLS Mismatch | UBA TLS Fingerprint Mismatch (`+30` Risk) |
+| `CANARY-01`| Deception | Honeypot Token Replay on `/rest/user/whoami`| `HTTP 403` | Rule 20006 Canary Tripwire & Tier-3 Drop |
+| `UBA-05` | Behavioral | 10 requests @ 110ms spacing | Jitter < 35ms | UBA Robotic Cadence Detection (`+35` Risk) |
+| `UBA-06` | Behavioral | Sequential `/api/Users/1`..`/6` | `HTTP 302` | UBA Sequential IDOR & PoW Gate Trigger |
+| `POW-01` | PoW Gate | Solve PoW, submit to `/__waf_verify` | Clearance Cookie| SHA-256 Client-Side PoW Verification |
+| `UBA-02` | Recon PCAP | 12 rapid 404 error probes | `HTTP 403` + PCAP| High 4xx Velocity & 5s RAM PCAP Capture |
+
+---
+
+## 9. Operational Troubleshooting & Runbook
+
+### Nginx Container Configuration Syntax Check
+```bash
+docker exec -it perimeter-waf nginx -t
 ```
 
-### Q3: How do I reset all UBA scores and banned IPs?
-In the local SOC Console, click **"Unban"** next to any entity, or execute:
+### Inspect Live ModSecurity Audit Log
 ```bash
-> waf/rules/threat-intel-ips.txt
+tail -f waf/logs/audit.log | jq .
+```
+
+### View Live Nginx UBA Access JSON Log
+```bash
+tail -f waf/logs/uba_access.log | jq .
+```
+
+### Inspect Honeypot Decoy Telemetry & Canary Minting
+```bash
+tail -f waf/logs/honeypot.log | jq .
+```
+
+### Inspect Active Kernel `nftables` Blackhole Drops (Host Pi)
+```bash
+sudo nft list set inet waf_defense blackhole_ipv4
+```
+
+### Inspect RAM Packet Captures
+```bash
+ls -lh /dev/shm/waf_pcaps/
+```
+
+### Reset All Active Bans & Dynamic Canaries
+```bash
+# Empty dynamic rule files
+echo "" > waf/rules/threat-intel-ips.txt
+echo "" > waf/rules/pow-challenge-ips.txt
+echo "" > waf/rules/canary-tokens.txt
+
+# Reload WAF Nginx engine
 docker exec perimeter-waf nginx -s reload
 ```
-
----
-
-## License
-
-Distributed under the MIT License. OWASP Juice Shop and OWASP ModSecurity Core Rule Set are protected under their respective open-source licenses.

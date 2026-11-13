@@ -1,14 +1,30 @@
 /**
- * 100% Self-Hosted Pure Vanilla JS SOC & UBA Operations Engine.
+ * 100% Self-Hosted Pure Vanilla JS SOC, Deception & UBA Operations Engine.
  * Zero External CDN Links - Operates on Air-Gapped Physical Local Networks.
  */
 
 // Application State
 let ubaEntities = [];
 let recentEvents = [];
-let hardwareData = { cpu_load: 0.25, ram_percent: 40.0, soc_temp_c: 42.0, is_rpi: false };
-let wafMode = "On";
+let hardwareData = { cpu_usage_pct: 0.0, ram_usage_pct: 0.0, soc_temp_c: 42.0 };
+let wafMode = "BLOCKING";
 let categoryCounts = { "SQLi": 0, "XSS": 0, "LFI/RCE": 0, "Honeypot": 0, "UBA/Bot": 0, "Other": 0 };
+let mitreCounts = {};
+
+const MITRE_TECHNIQUES = [
+  { id: "T1190", name: "Exploit Public Application", tactic: "Initial Access", desc: "SQLi / JNDI Injection" },
+  { id: "T1059.007", name: "JavaScript Execution", tactic: "Execution", desc: "Reflected / DOM XSS" },
+  { id: "T1083", name: "File & Directory Discovery", tactic: "Discovery", desc: "Path Traversal / LFI" },
+  { id: "T1059", name: "Command Interpreter", tactic: "Execution", desc: "OS Command Injection" },
+  { id: "T1078", name: "Valid Accounts Abuse", tactic: "Defense Evasion", desc: "Honey-Token / mTLS Failure" },
+  { id: "T1110", name: "Brute Force", tactic: "Credential Access", desc: "Login Rate-Limit Spikes" },
+  { id: "T1005", name: "Data from Local System", tactic: "Collection", desc: "Outbound DLP Leaks" },
+  { id: "T1071.001", name: "Web Protocols (Automated)", tactic: "Command & Control", desc: "Robotic Cadence / Bot" },
+  { id: "T1595.003", name: "Wordlist 4xx Recon", tactic: "Reconnaissance", desc: "High Error Velocity" },
+  { id: "T1539", name: "Steal Web Session Cookie", tactic: "Credential Access", desc: "Session Token IP Drift" },
+  { id: "T1036", name: "Masquerading", tactic: "Defense Evasion", desc: "TLS Fingerprint Mismatch" },
+  { id: "T1087", name: "Account Discovery", tactic: "Discovery", desc: "Sequential IDOR Probes" },
+];
 
 // Toast Notification Controller
 function showToast(message, isError = false) {
@@ -54,7 +70,6 @@ function drawNativeDonutChart(data) {
   const total = entries.reduce((acc, [, val]) => acc + val, 0);
 
   if (total === 0) {
-    // Empty state ring
     ctx.beginPath();
     ctx.arc(centerX, centerY, radius, 0, 2 * Math.PI);
     ctx.arc(centerX, centerY, innerRadius, 2 * Math.PI, 0, true);
@@ -65,7 +80,7 @@ function drawNativeDonutChart(data) {
     ctx.font = "12px sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("No Events", centerX, centerY);
+    ctx.fillText("No Attacks Logged", centerX, centerY);
     return;
   }
 
@@ -85,7 +100,6 @@ function drawNativeDonutChart(data) {
     startAngle = endAngle;
   }
 
-  // Center KPI Text
   ctx.fillStyle = "#ffffff";
   ctx.font = "bold 20px sans-serif";
   ctx.textAlign = "center";
@@ -94,381 +108,412 @@ function drawNativeDonutChart(data) {
 
   ctx.fillStyle = "#94a3b8";
   ctx.font = "10px sans-serif";
-  ctx.fillText("ATTACKS", centerX, centerY + 14);
+  ctx.fillText("ALERTS", centerX, centerY + 14);
 
-  // Render Legend Below Canvas
   renderLegend(entries, colors, total);
 }
 
 function renderLegend(entries, colors, total) {
   const legendDiv = document.getElementById("chartLegend");
   if (!legendDiv) return;
-  legendDiv.innerHTML = entries.map(([name, count]) => {
-    const pct = total > 0 ? Math.round((count / total) * 100) : 0;
-    return `
-      <div style="display:flex;align-items:center;justify-content:space-between;font-size:0.7rem;margin:2px 0;">
-        <span style="display:flex;align-items:center;gap:6px;">
-          <span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${colors[name]||'#fff'};"></span>
-          <span>${name}</span>
-        </span>
-        <span style="color:#94a3b8;font-weight:600;">${count} (${pct}%)</span>
-      </div>
+  legendDiv.innerHTML = "";
+  legendDiv.style.display = "grid";
+  legendDiv.style.gridTemplateColumns = "1fr 1fr";
+  legendDiv.style.gap = "4px";
+
+  entries.forEach(([key, val]) => {
+    const pct = total > 0 ? Math.round((val / total) * 100) : 0;
+    const item = document.createElement("div");
+    item.style.display = "flex";
+    item.style.alignItems = "center";
+    item.style.fontSize = "0.72rem";
+    item.style.gap = "6px";
+    item.innerHTML = `
+      <span style="width:8px;height:8px;border-radius:2px;background:${colors[key]||'#fff'};display:inline-block;"></span>
+      <span style="color:#cbd5e1;">${key}</span>
+      <span style="color:#64748b;margin-left:auto;font-family:monospace;">${val} (${pct}%)</span>
     `;
-  }).join("");
+    legendDiv.appendChild(item);
+  });
 }
 
 // -----------------------------------------------------------------------------
-// Interactive Demo Attack Launcher
+// MITRE ATT&CK Matrix Renderer
 // -----------------------------------------------------------------------------
-async function triggerDemoAttack(type) {
-  showToast(`Firing simulated ${type.toUpperCase()} attack...`);
-  try {
-    const res = await fetch("/api/demo-attack", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ attack_type: type })
-    });
-    if (res.ok) {
-      showToast(`Simulation launched: ${type}`);
-    } else {
-      showToast(`Simulation failed to start.`, true);
+function renderMitreMatrix() {
+  const grid = document.getElementById("mitreMatrixGrid");
+  if (!grid) return;
+  grid.innerHTML = "";
+
+  MITRE_TECHNIQUES.forEach(t => {
+    let count = 0;
+    // Match by ID prefix or exact
+    for (const [techKey, val] of Object.entries(mitreCounts)) {
+      if (techKey.includes(t.id)) {
+        count += val;
+      }
     }
-  } catch (err) {
-    showToast(`Network error triggering demo attack: ${err}`, true);
-  }
-}
 
-// -----------------------------------------------------------------------------
-// WAF Mode Toggle (Blocking vs Detection-Only)
-// -----------------------------------------------------------------------------
-async function toggleWafMode() {
-  const targetMode = wafMode === "On" ? "DetectionOnly" : "On";
-  try {
-    const res = await fetch("/api/mode", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: targetMode })
-    });
-    const data = await res.json();
-    if (res.ok) {
-      wafMode = data.mode;
-      updateModeUI();
-      showToast(`WAF Engine set to: ${wafMode.toUpperCase()}`);
-    }
-  } catch (err) {
-    showToast(`Error toggling mode: ${err}`, true);
-  }
-}
-
-function updateModeUI() {
-  const btn = document.getElementById("btnWafMode");
-  if (!btn) return;
-  if (wafMode === "On") {
-    btn.textContent = "MODE: BLOCKING";
-    btn.className = "btn-mode";
-  } else {
-    btn.textContent = "MODE: DETECTION-ONLY";
-    btn.className = "btn-mode detection-only";
-  }
-}
-
-// -----------------------------------------------------------------------------
-// IP Banning & Unbanning API Operations
-// -----------------------------------------------------------------------------
-async function banIp(ip, reason = "SOC Analyst Containment") {
-  if (!ip || ip === "Unknown") return;
-  try {
-    const res = await fetch("/api/ban", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ip: ip, reason: reason })
-    });
-    const data = await res.json();
-    if (res.ok) {
-      showToast(data.message || `IP ${ip} banned.`);
-      refreshAll();
-    } else {
-      showToast(data.detail || "Ban failed", true);
-    }
-  } catch (err) {
-    showToast(`API error: ${err}`, true);
-  }
-}
-
-async function unbanIp(ip) {
-  if (!ip) return;
-  try {
-    const res = await fetch("/api/unban", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ip: ip })
-    });
-    const data = await res.json();
-    if (res.ok) {
-      showToast(data.message || `IP ${ip} unbanned.`);
-      refreshAll();
-    }
-  } catch (err) {
-    showToast(`API error: ${err}`, true);
-  }
-}
-
-function submitManualBan() {
-  const input = document.getElementById("manualBanInput");
-  const val = input.value.trim();
-  if (!val) return;
-  banIp(val);
-  input.value = "";
-}
-
-// -----------------------------------------------------------------------------
-// UBA Entity Risk Leaderboard Renderer
-// -----------------------------------------------------------------------------
-function renderUBALeaderboard(entities) {
-  const tbody = document.getElementById("ubaTableBody");
-  if (!tbody) return;
-
-  if (!entities || entities.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:1.5rem;color:#64748b;">No active behavioral entities tracked. Run UBA tests to populate.</td></tr>`;
-    return;
-  }
-
-  tbody.innerHTML = entities.map(e => {
-    const risk = e.risk_score;
-    const meterColor = risk >= 80 ? "risk-high" : risk >= 40 ? "risk-med" : "risk-low";
-    const tagsHtml = (e.tags && e.tags.length > 0)
-      ? e.tags.map(t => `<span class="tag-badge">${t}</span>`).join("")
-      : `<span style="color:#64748b;">Baseline Norm</span>`;
-
-    const banActionBtn = e.is_banned
-      ? `<button class="btn-unban-sm" onclick="unbanIp('${e.ip}')">Unban</button>`
-      : `<button class="btn-ban-sm" onclick="banIp('${e.ip}', 'UBA Behavioral Containment')">Ban</button>`;
-
-    return `
-      <tr>
-        <td style="font-family:monospace;font-weight:700;">${e.ip}</td>
-        <td style="color:#cbd5e1;">${e.user}</td>
-        <td>
-          <div class="risk-meter-container">
-            <span style="font-weight:800;width:32px;">${risk}</span>
-            <div class="risk-bar-bg">
-              <div class="risk-bar-fill ${meterColor}" style="width:${Math.min(100, risk)}%;"></div>
-            </div>
-          </div>
-        </td>
-        <td style="font-family:monospace;color:#38bdf8;">${e.jitter_ms > 0 ? e.jitter_ms + " ms" : "N/A"}</td>
-        <td style="font-weight:700;color:${e.distinct_idor_count >= 4 ? '#ef4444' : '#cbd5e1'};">
-          ${e.distinct_idor_count}
-        </td>
-        <td>${tagsHtml}</td>
-        <td style="text-align:right;">${banActionBtn}</td>
-      </tr>
-    `;
-  }).join("");
-}
-
-// -----------------------------------------------------------------------------
-// Unified Event Log & Drawer Inspection Modal
-// -----------------------------------------------------------------------------
-function inspectEvent(index) {
-  const event = recentEvents[index];
-  if (!event) return;
-
-  const content = document.getElementById("modalEventContent");
-  content.innerHTML = `
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;background:#090d16;padding:12px;border-radius:8px;">
-      <div><span style="color:#94a3b8;">Event Type:</span> <strong style="color:#fff;">${event.type || 'ALERT'}</strong></div>
-      <div><span style="color:#94a3b8;">Source IP:</span> <strong style="color:#38bdf8;font-family:monospace;">${event.ip || 'Unknown'}</strong></div>
-      <div><span style="color:#94a3b8;">Timestamp:</span> <strong style="color:#fff;">${event.ts || 'N/A'}</strong></div>
-      <div><span style="color:#94a3b8;">Shannon Entropy:</span> <strong style="color:#f59e0b;">${event.entropy !== undefined ? event.entropy + ' bits' : 'N/A'}</strong></div>
-    </div>
-
-    <div>
-      <span style="color:#94a3b8;font-weight:600;display:block;margin-bottom:4px;">Target URI / Path:</span>
-      <div style="background:#090d16;padding:8px;border-radius:6px;font-family:monospace;color:#a5b4fc;word-break:break-all;">
-        ${event.method ? event.method + ' ' : ''}${event.uri || event.path || '/'}
-      </div>
-    </div>
-
-    ${event.rules && event.rules.length > 0 ? `
+    const card = document.createElement("div");
+    card.className = "mitre-card";
+    card.innerHTML = `
       <div>
-        <span style="color:#94a3b8;font-weight:600;display:block;margin-bottom:4px;">Triggered SecLang Signatures:</span>
-        <div style="display:flex;flex-direction:column;gap:6px;max-height:160px;overflow-y:auto;">
-          ${event.rules.map(r => `
-            <div style="background:#090d16;padding:8px;border-radius:6px;border:1px solid #1e293b;">
-              <span style="color:#fbbf24;font-weight:700;">Rule ${r.id}</span>
-              <p style="color:#cbd5e1;font-size:0.75rem;margin-top:2px;">${r.msg || 'Custom detection signature'}</p>
-            </div>
-          `).join('')}
-        </div>
+        <div class="mitre-id">${t.id}</div>
+        <div class="mitre-name">${t.name}</div>
+        <div style="font-size:0.68rem;color:#64748b;margin-bottom:0.4rem;">${t.desc}</div>
       </div>
-    ` : ''}
-
-    ${event.tags ? `
-      <div>
-        <span style="color:#94a3b8;font-weight:600;display:block;margin-bottom:4px;">UBA Anomaly Indicators:</span>
-        <div>${event.tags.map(t => `<span class="tag-badge">${t}</span>`).join('')}</div>
+      <div class="mitre-footer">
+        <span class="mitre-tactic">${t.tactic}</span>
+        <span class="mitre-count ${count === 0 ? 'zero' : ''}">${count}</span>
       </div>
-    ` : ''}
-  `;
-
-  const banBtn = document.getElementById("modalBanBtn");
-  banBtn.onclick = () => { banIp(event.ip); closeModal(); };
-
-  document.getElementById("inspectModal").style.display = "flex";
-}
-
-function closeModal() {
-  document.getElementById("inspectModal").style.display = "none";
-}
-
-function renderEventsTable(events) {
-  const tbody = document.getElementById("eventsTableBody");
-  if (!tbody) return;
-
-  if (!events || events.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:1.5rem;color:#64748b;">No recent alerts recorded. Run simulated attacks to stream events.</td></tr>`;
-    return;
-  }
-
-  tbody.innerHTML = events.slice(0, 50).map((e, idx) => {
-    let typeBadge = "";
-    if (e.type === "WAF_BLOCK") {
-      typeBadge = `<span class="tag-badge" style="background:rgba(239,68,68,0.2);color:#f87171;border-color:rgba(239,68,68,0.4);">WAF BLOCK</span>`;
-      categoryCounts["SQLi"] += 1;
-    } else if (e.type === "HONEYPOT_TRAP") {
-      typeBadge = `<span class="tag-badge" style="background:rgba(236,72,153,0.2);color:#f472b6;border-color:rgba(236,72,153,0.4);">HONEYPOT</span>`;
-      categoryCounts["Honeypot"] += 1;
-    } else if (e.type === "UBA_ANOMALY" || e.type === "AUTO_BAN") {
-      typeBadge = `<span class="tag-badge" style="background:rgba(6,182,212,0.2);color:#22d3ee;border-color:rgba(6,182,212,0.4);">UBA ANOMALY</span>`;
-      categoryCounts["UBA/Bot"] += 1;
-    } else {
-      typeBadge = `<span class="tag-badge">${e.type || 'SECURITY'}</span>`;
-      categoryCounts["Other"] += 1;
-    }
-
-    const entropyStr = e.entropy !== undefined ? `${e.entropy}` : "-";
-    const pathStr = e.uri || e.path || (e.reason ? e.reason : "-");
-
-    return `
-      <tr onclick="inspectEvent(${idx})" style="cursor:pointer;">
-        <td style="color:#94a3b8;white-space:nowrap;">${e.ts ? e.ts.split(' ')[1] || e.ts : '-'}</td>
-        <td>${typeBadge}</td>
-        <td style="font-family:monospace;font-weight:700;">${e.ip || 'Unknown'}</td>
-        <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#cbd5e1;">${pathStr}</td>
-        <td style="color:#f59e0b;font-weight:600;">${entropyStr}</td>
-        <td style="text-align:right;">
-          <button class="btn-ban-sm" onclick="event.stopPropagation(); banIp('${e.ip}')">Ban</button>
-        </td>
-      </tr>
     `;
-  }).join("");
+    grid.appendChild(card);
+  });
 }
 
 // -----------------------------------------------------------------------------
-// Data Fetching & Polling Loops
+// Telemetry & Data Fetching
 // -----------------------------------------------------------------------------
-async function refreshHardware() {
-  try {
-    const res = await fetch("/api/hardware");
-    if (!res.ok) return;
-    hardwareData = await res.json();
-
-    document.getElementById("hwCpu").textContent = hardwareData.cpu_load.toFixed(2);
-    document.getElementById("hwRam").textContent = `${hardwareData.ram_percent.toFixed(1)}%`;
-    document.getElementById("hwTemp").textContent = `${hardwareData.soc_temp_c.toFixed(1)}°C`;
-  } catch (err) {
-    // Graceful fallback
-  }
-}
-
-async function refreshUBA() {
-  try {
-    const res = await fetch("/api/uba");
-    if (!res.ok) return;
-    const data = await res.json();
-    ubaEntities = data.entities || [];
-    renderUBALeaderboard(ubaEntities);
-  } catch (err) {
-    console.error("Error refreshing UBA:", err);
-  }
-}
-
-async function refreshMetrics() {
+async function fetchMetrics() {
   try {
     const res = await fetch("/api/metrics");
     if (!res.ok) return;
     const data = await res.json();
+    hardwareData = data;
 
-    document.getElementById("kpiTotalEvents").textContent = data.total_events || 0;
-    document.getElementById("kpiWafBlocks").textContent = data.waf_blocks || 0;
-    document.getElementById("kpiHoneypot").textContent = data.honeypot_triggers || 0;
-    document.getElementById("kpiUbaAnomalies").textContent = data.uba_anomalies || 0;
+    document.getElementById("hwCpu").textContent = (data.cpu_usage_pct || 0).toFixed(1) + "%";
+    document.getElementById("hwRam").textContent = (data.ram_usage_pct || 0).toFixed(1) + "%";
+    document.getElementById("hwTemp").textContent = data.soc_temp_c ? `${data.soc_temp_c}°C` : "42.0°C";
+
     document.getElementById("kpiActiveBans").textContent = data.active_bans_count || 0;
-
-    recentEvents = data.recent_events || [];
-    renderEventsTable(recentEvents);
-
-    // Update categories
-    categoryCounts = {
-      "SQLi": Math.max(1, Math.round(data.waf_blocks * 0.45)),
-      "XSS": Math.max(1, Math.round(data.waf_blocks * 0.3)),
-      "LFI/RCE": Math.max(1, Math.round(data.waf_blocks * 0.25)),
-      "Honeypot": data.honeypot_triggers || 0,
-      "UBA/Bot": data.uba_anomalies || 0,
-      "Other": 0
-    };
-    drawNativeDonutChart(categoryCounts);
+    document.getElementById("kpiPowChallenges").textContent = data.pow_challenged_count || 0;
   } catch (err) {
-    console.error("Error refreshing metrics:", err);
+    console.debug("Metrics poll failed:", err);
   }
 }
 
-async function refreshAll() {
-  await Promise.all([refreshMetrics(), refreshUBA(), refreshHardware()]);
+async function fetchMitre() {
+  try {
+    const res = await fetch("/api/mitre");
+    if (!res.ok) return;
+    const data = await res.json();
+    mitreCounts = data.techniques || {};
+    renderMitreMatrix();
+  } catch (err) {
+    console.debug("MITRE fetch failed:", err);
+  }
 }
 
-// -----------------------------------------------------------------------------
-// Live SSE Stream Connector
-// -----------------------------------------------------------------------------
-function connectEventStream() {
-  const statusEl = document.getElementById("streamStatus");
-  const sse = new EventSource("/api/stream");
+async function fetchUbaProfiles() {
+  try {
+    const res = await fetch("/api/uba");
+    if (!res.ok) return;
+    ubaEntities = await res.json();
+    renderUbaTable();
+  } catch (err) {
+    console.debug("UBA fetch failed:", err);
+  }
+}
 
-  sse.onopen = () => {
-    statusEl.textContent = "Telemetry Stream: Live (SSE)";
-    statusEl.parentElement.style.borderColor = "rgba(16, 185, 129, 0.4)";
-    statusEl.parentElement.style.color = "var(--alert-green)";
-  };
+async function fetchRecentEvents() {
+  try {
+    const res = await fetch("/api/events?limit=50");
+    if (!res.ok) return;
+    recentEvents = await res.json();
+    recalculateCategories();
+    renderEventsTable();
+  } catch (err) {
+    console.debug("Events fetch failed:", err);
+  }
+}
 
-  sse.addEventListener("security_alert", (e) => {
-    try {
-      const alert = JSON.parse(e.data);
-      recentEvents.unshift(alert);
-      if (recentEvents.length > 200) recentEvents.pop();
-      renderEventsTable(recentEvents);
-      refreshUBA();
+function recalculateCategories() {
+  categoryCounts = { "SQLi": 0, "XSS": 0, "LFI/RCE": 0, "Honeypot": 0, "UBA/Bot": 0, "Other": 0 };
+  let wafCount = 0;
+  let honeyCount = 0;
 
-      showToast(`🚨 ${alert.type || 'ALERT'}: ${alert.ip || ''}`);
-    } catch (err) {
-      console.error("Error parsing SSE alert:", err);
+  recentEvents.forEach(evt => {
+    const msg = (evt.rule_msg || "").toLowerCase();
+    const rule = String(evt.rule_id || "");
+
+    if (evt.event_type === "HONEYPOT_TRAP" || rule === "DECEPTION-01") {
+      categoryCounts["Honeypot"]++;
+      honeyCount++;
+    } else if (rule.startsWith("942") || msg.includes("sql") || msg.includes("sqli")) {
+      categoryCounts["SQLi"]++;
+      wafCount++;
+    } else if (rule.startsWith("941") || msg.includes("xss") || msg.includes("script")) {
+      categoryCounts["XSS"]++;
+      wafCount++;
+    } else if (rule.startsWith("930") || rule.startsWith("932") || msg.includes("traversal") || msg.includes("rce")) {
+      categoryCounts["LFI/RCE"]++;
+      wafCount++;
+    } else if (evt.event_type === "UBA_ANOMALY" || rule.startsWith("3000") || msg.includes("cadence") || msg.includes("idor") || msg.includes("bot")) {
+      categoryCounts["UBA/Bot"]++;
+    } else {
+      categoryCounts["Other"]++;
+      if (evt.event_type === "CRS_BLOCK") wafCount++;
     }
   });
 
-  sse.onerror = () => {
-    statusEl.textContent = "Telemetry Stream: Reconnecting...";
-    statusEl.parentElement.style.borderColor = "rgba(239, 68, 68, 0.4)";
-    statusEl.parentElement.style.color = "var(--alert-red)";
-    sse.close();
+  document.getElementById("kpiTotalEvents").textContent = recentEvents.length;
+  document.getElementById("kpiWafBlocks").textContent = wafCount;
+  document.getElementById("kpiHoneypot").textContent = honeyCount;
+
+  drawNativeDonutChart(categoryCounts);
+}
+
+// -----------------------------------------------------------------------------
+// Render Tables
+// -----------------------------------------------------------------------------
+function renderUbaTable() {
+  const tbody = document.getElementById("ubaTableBody");
+  if (!tbody) return;
+
+  if (ubaEntities.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:1.5rem;color:var(--text-dim);">No active client behavioral profiles. Trigger a test attack above.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = "";
+  ubaEntities.forEach(ent => {
+    const tr = document.createElement("tr");
+
+    // Tier badge class
+    let tierClass = "tier-clear";
+    const tier = (ent.tier || "CLEAR").toUpperCase();
+    if (tier.includes("POW")) tierClass = "tier-pow";
+    else if (tier.includes("L7") || tier.includes("BAN")) tierClass = "tier-l7";
+    else if (tier.includes("KERNEL")) tierClass = "tier-kernel";
+
+    // Risk Meter color
+    const score = Math.round(ent.risk_score || 0);
+    let fillColor = "#10b981";
+    if (score >= 80) fillColor = "#ef4444";
+    else if (score >= 45) fillColor = "#f59e0b";
+
+    const tags = (ent.active_tags || []).join(", ") || "Baseline Traffic";
+    const jitter = ent.last_jitter_ms !== undefined ? `${ent.last_jitter_ms}ms` : "-";
+    const fp = ent.tls_fingerprint || "unknown";
+
+    tr.innerHTML = `
+      <td><strong style="color:#fff;font-family:monospace;">${ent.ip}</strong></td>
+      <td><span class="tier-badge ${tierClass}">${tier}</span></td>
+      <td>
+        <div class="risk-meter">
+          <div class="risk-bar"><div class="risk-fill" style="width:${score}%;background:${fillColor};"></div></div>
+          <span style="font-weight:700;color:${fillColor};font-family:monospace;">${score}</span>
+        </div>
+      </td>
+      <td><code style="color:var(--accent-cyan);font-size:0.72rem;">${fp}</code></td>
+      <td><span style="color:#cbd5e1;font-family:monospace;">${jitter}</span></td>
+      <td><span style="color:var(--text-muted);font-size:0.72rem;">${tags}</span></td>
+      <td style="text-align:right;">
+        <div style="display:inline-flex;gap:4px;">
+          <button class="btn-attack" style="padding:0.2rem 0.45rem;font-size:0.68rem;" onclick="manageBanAction('${ent.ip}', 'ban')">L7 Ban</button>
+          <button class="btn-attack" style="padding:0.2rem 0.45rem;font-size:0.68rem;background:rgba(139,92,246,0.2);border-color:rgba(139,92,246,0.4);color:#c084fc;" onclick="manageBanAction('${ent.ip}', 'promote_kernel')">Kernel</button>
+          <button class="btn-attack" style="padding:0.2rem 0.45rem;font-size:0.68rem;" onclick="manageBanAction('${ent.ip}', 'unban')">Unban</button>
+        </div>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+function renderEventsTable() {
+  const tbody = document.getElementById("eventsTableBody");
+  if (!tbody) return;
+
+  if (recentEvents.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:1.5rem;color:var(--text-dim);">Awaiting incoming events...</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = "";
+  recentEvents.forEach(evt => {
+    const tr = document.createElement("tr");
+    tr.style.cursor = "pointer";
+
+    const timeStr = evt.timestamp ? evt.timestamp.split("T")[1]?.slice(0, 8) : "--:--:--";
+    const src = evt.event_type || "WAF";
+    const ip = evt.client_ip || "unknown";
+    const uri = evt.uri || "/";
+    const mitre = evt.mitre_technique || "T1190";
+    const entropy = evt.entropy !== undefined ? evt.entropy : "-";
+
+    tr.innerHTML = `
+      <td style="color:#94a3b8;font-family:monospace;">${timeStr}</td>
+      <td><span class="badge-tag" style="background:rgba(59,130,246,0.15);">${src}</span></td>
+      <td><strong style="color:#fff;font-family:monospace;">${ip}</strong></td>
+      <td style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:monospace;color:#cbd5e1;">${uri}</td>
+      <td><span style="color:var(--accent-cyan);font-weight:600;font-size:0.72rem;">${mitre}</span></td>
+      <td><span style="font-family:monospace;color:#a5b4fc;">${entropy}</span></td>
+      <td style="text-align:right;">
+        <div style="display:inline-flex;gap:6px;align-items:center;">
+          <a class="btn-pcap" href="/api/pcap/${evt.id || 'recent'}" target="_blank" onclick="event.stopPropagation();">
+            <span>&#x1F4BE;</span> PCAP
+          </a>
+          <button class="btn-attack" style="padding:0.2rem 0.45rem;font-size:0.68rem;" onclick="event.stopPropagation(); inspectEvent(${JSON.stringify(evt).replace(/"/g, '&quot;')})">Inspect</button>
+        </div>
+      </td>
+    `;
+    tr.onclick = () => inspectEvent(evt);
+    tbody.appendChild(tr);
+  });
+}
+
+// -----------------------------------------------------------------------------
+// Interactive Action Handlers
+// -----------------------------------------------------------------------------
+async function triggerDemoAttack(scenario) {
+  showToast(`Dispatching demo test: ${scenario.toUpperCase()}...`);
+  try {
+    const res = await fetch("/api/demo/attack", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scenario: scenario })
+    });
+    if (res.ok) {
+      showToast(`Test ${scenario} sent! Check event stream.`);
+      setTimeout(refreshAll, 1200);
+    } else {
+      showToast("Attack dispatch failed.", true);
+    }
+  } catch (err) {
+    showToast("Network error dispatching test.", true);
+  }
+}
+
+async function manageBanAction(ip, action) {
+  showToast(`Applying ${action} to ${ip}...`);
+  try {
+    const res = await fetch("/api/ban", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ip: ip, action: action })
+    });
+    if (res.ok) {
+      showToast(`Success: ${ip} -> ${action}`);
+      setTimeout(refreshAll, 600);
+    } else {
+      showToast(`Action failed for ${ip}`, true);
+    }
+  } catch (err) {
+    showToast("Network error executing ban action.", true);
+  }
+}
+
+async function submitManualBan() {
+  const input = document.getElementById("manualBanInput");
+  if (!input || !input.value.trim()) return;
+  const ip = input.value.trim();
+  await manageBanAction(ip, "ban");
+  input.value = "";
+}
+
+async function toggleWafMode() {
+  const newMode = wafMode === "BLOCKING" ? "DETECTION_ONLY" : "BLOCKING";
+  showToast(`Switching WAF Mode to ${newMode}...`);
+  try {
+    const res = await fetch("/api/mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: newMode })
+    });
+    if (res.ok) {
+      wafMode = newMode;
+      const btn = document.getElementById("btnWafMode");
+      if (btn) {
+        btn.textContent = `MODE: ${wafMode}`;
+        btn.style.color = wafMode === "BLOCKING" ? "var(--alert-red)" : "var(--alert-yellow)";
+      }
+      showToast(`WAF Engine is now in ${wafMode} mode.`);
+    }
+  } catch (err) {
+    showToast("Failed to switch WAF mode.", true);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Modal Inspector
+// -----------------------------------------------------------------------------
+function inspectEvent(evt) {
+  const modal = document.getElementById("inspectModal");
+  const content = document.getElementById("modalEventContent");
+  const banBtn = document.getElementById("modalBanBtn");
+  if (!modal || !content) return;
+
+  banBtn.onclick = () => {
+    manageBanAction(evt.client_ip, "ban");
+    closeModal();
+  };
+
+  content.innerHTML = `
+    <div style="display:grid;grid-template-columns:120px 1fr;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--card-border);">
+      <span style="color:var(--text-muted);">Timestamp:</span><span style="color:#fff;font-family:monospace;">${evt.timestamp}</span>
+      <span style="color:var(--text-muted);">Event Type:</span><span style="color:var(--accent-blue);font-weight:700;">${evt.event_type}</span>
+      <span style="color:var(--text-muted);">Client IP:</span><span style="color:#fff;font-family:monospace;">${evt.client_ip}</span>
+      <span style="color:var(--text-muted);">Target URI:</span><span style="color:#38bdf8;font-family:monospace;word-break:break-all;">${evt.uri || '/'}</span>
+      <span style="color:var(--text-muted);">Rule ID:</span><span style="color:var(--alert-red);font-family:monospace;">${evt.rule_id}</span>
+      <span style="color:var(--text-muted);">MITRE Mapping:</span><span style="color:var(--accent-cyan);font-weight:600;">${evt.mitre_tactic} &bull; ${evt.mitre_technique}</span>
+      <span style="color:var(--text-muted);">Shannon Entropy:</span><span style="color:#a5b4fc;font-family:monospace;">${evt.entropy !== undefined ? evt.entropy : 'N/A'} bits/byte</span>
+    </div>
+    <div>
+      <div style="font-weight:700;color:#fff;margin-bottom:4px;">Rule Description / Anomaly Details:</div>
+      <div style="background:#020617;padding:8px;border-radius:4px;border:1px solid var(--card-border);color:#cbd5e1;font-family:monospace;">${evt.rule_msg || 'No additional message logged.'}</div>
+    </div>
+  `;
+  modal.style.display = "flex";
+}
+
+function closeModal() {
+  const modal = document.getElementById("inspectModal");
+  if (modal) modal.style.display = "none";
+}
+
+// -----------------------------------------------------------------------------
+// Real-Time Server-Sent Events (SSE) Stream
+// -----------------------------------------------------------------------------
+function connectEventStream() {
+  const streamStatus = document.getElementById("streamStatus");
+  const eventSource = new EventSource("/api/stream");
+
+  eventSource.onopen = () => {
+    if (streamStatus) streamStatus.textContent = "Telemetry Stream: Live";
+  };
+
+  eventSource.addEventListener("security_alert", e => {
+    try {
+      const data = JSON.parse(e.data);
+      recentEvents.unshift(data);
+      if (recentEvents.length > 50) recentEvents.pop();
+      recalculateCategories();
+      renderEventsTable();
+      fetchUbaProfiles();
+      fetchMitre();
+      showToast(`Alert: ${data.rule_id} from ${data.client_ip}`, data.severity === "CRITICAL");
+    } catch (err) {
+      console.error("SSE parse error:", err);
+    }
+  });
+
+  eventSource.onerror = () => {
+    if (streamStatus) streamStatus.textContent = "Telemetry Stream: Reconnecting...";
+    eventSource.close();
     setTimeout(connectEventStream, 3000);
   };
 }
 
-// Initialize on DOM Ready
-window.addEventListener("DOMContentLoaded", () => {
-  drawNativeDonutChart(categoryCounts);
+function refreshAll() {
+  fetchMetrics();
+  fetchMitre();
+  fetchUbaProfiles();
+  fetchRecentEvents();
+}
+
+window.addEventListener("load", () => {
+  renderMitreMatrix();
   refreshAll();
   connectEventStream();
-  setInterval(refreshHardware, 3000);
-  setInterval(refreshUBA, 4000);
+  setInterval(fetchMetrics, 5000);
 });

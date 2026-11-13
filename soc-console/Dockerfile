@@ -11,12 +11,18 @@ WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
+    tcpdump \
+    util-linux \
+    nftables \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+COPY database.py .
+COPY mitre_mapper.py .
 COPY uba_engine.py .
+COPY pcap_recorder.py .
 COPY app.py .
 COPY static/ ./static/
 

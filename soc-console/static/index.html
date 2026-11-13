@@ -18,7 +18,7 @@
           Perimeter WAF &amp; UBA Console
           <span class="badge-tag">AIR-GAPPED LOCAL</span>
         </div>
-        <div style="font-size:0.75rem;color:var(--text-muted);">ModSecurity CRS PL2 &bull; Active Deception &bull; Behavioral Engine</div>
+        <div style="font-size:0.75rem;color:var(--text-muted);">ModSecurity CRS PL2 &bull; Active Deception &bull; Behavioral Engine &bull; Kernel Offload</div>
       </div>
     </div>
 
@@ -40,8 +40,8 @@
       <strong style="color:#fff;">Raspberry Pi Gateway Telemetry:</strong>
     </div>
     <div class="hw-items">
-      <div class="hw-item">CPU Load (1m): <span id="hwCpu">0.25</span></div>
-      <div class="hw-item">RAM Allocation: <span id="hwRam">40.0%</span> (&lt; 600MB Cap)</div>
+      <div class="hw-item">CPU Load: <span id="hwCpu">0.0%</span></div>
+      <div class="hw-item">RAM Allocation: <span id="hwRam">0.0%</span> (&lt; 650MB Cap)</div>
       <div class="hw-item">SoC Temperature: <span id="hwTemp">42.0&deg;C</span></div>
       <div class="hw-item">Architecture: <span>ARM64 / Multi-Arch</span></div>
     </div>
@@ -81,11 +81,11 @@
 
       <div class="card">
         <div class="card-title">
-          <span>UBA Anomalies</span>
+          <span>PoW Challenges</span>
           <span style="color:var(--accent-cyan);font-size:1.1rem;">&#x1F9E0;</span>
         </div>
-        <div class="card-val" style="color:var(--accent-cyan);" id="kpiUbaAnomalies">0</div>
-        <div class="card-sub">Robotic cadences &amp; IDOR scans</div>
+        <div class="card-val" style="color:var(--accent-cyan);" id="kpiPowChallenges">0</div>
+        <div class="card-sub">Tier-1 Adaptive PoW Gates (HTTP 302)</div>
       </div>
 
       <div class="card">
@@ -94,7 +94,7 @@
           <span style="color:var(--accent-purple);font-size:1.1rem;">&#x1F512;</span>
         </div>
         <div class="card-val" style="color:var(--accent-purple);" id="kpiActiveBans">0</div>
-        <div class="card-sub">Threat-intel-ips.txt entries</div>
+        <div class="card-sub">L7 blocks &amp; Kernel blackholes</div>
       </div>
     </section>
 
@@ -114,8 +114,11 @@
         <button class="btn-attack" onclick="triggerDemoAttack('xss')">
           <span>&#x1F525;</span> Reflected XSS (CWE-79)
         </button>
-        <button class="btn-attack btn-honeypot" onclick="triggerDemoAttack('honeypot')">
-          <span>&#x1F36F;</span> Honeypot Decoy (/.env)
+        <button class="btn-attack btn-honeypot" onclick="triggerDemoAttack('canary')">
+          <span>&#x1F36F;</span> Honeypot Canary Theft &amp; Tripwire
+        </button>
+        <button class="btn-attack btn-bot" onclick="triggerDemoAttack('tls_bot')">
+          <span>&#x1F4BB;</span> TLS Spoof Bot (TLS-01)
         </button>
         <button class="btn-attack btn-bot" onclick="triggerDemoAttack('cadence')">
           <span>&#x1F916;</span> Robotic Cadence Burst (UBA-05)
@@ -123,6 +126,44 @@
         <button class="btn-attack btn-bot" onclick="triggerDemoAttack('idor')">
           <span>&#x1F50D;</span> Sequential IDOR Scan (UBA-06)
         </button>
+      </div>
+    </section>
+
+    <!-- Side-by-Side WAF vs Direct Bypass Contrast Viewer -->
+    <section class="card">
+      <div class="card-title">
+        <span>Architectural Contrast Viewer &bull; Perimeter WAF vs Direct Origin Bypass</span>
+        <span style="font-size:0.75rem;color:var(--text-muted);">Defensive Verification</span>
+      </div>
+      <div class="contrast-container">
+        <div class="contrast-box waf">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <strong style="color:var(--alert-green);font-size:0.8rem;">1. Routing via Perimeter WAF (HTTPS :443)</strong>
+            <span class="badge-tag">INSPECTED</span>
+          </div>
+          <div class="contrast-pre">
+Request: GET /rest/products/search?q=' OR 1=1-- (via WAF Gateway Port 443)
+ModSecurity: CRS Phase 2 Anomaly Score=5 (Rule 942100 Libinjection SQLi)
+Action: HTTP 403 Forbidden
+Headers Injected to Valid Traffic:
+  X-WAF-Origin-Secret: [64-char-hex-token]
+  X-SSL-Client-Verify: SUCCESS
+  X-TLS-Fingerprint: TLSv1.3|TLS_AES_256_GCM_SHA384|X25519</div>
+        </div>
+
+        <div class="contrast-box direct">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <strong style="color:var(--alert-red);font-size:0.8rem;">2. Direct-to-Origin Bypass Attack (:3000)</strong>
+            <span class="badge-tag" style="background:rgba(239,68,68,0.2);border-color:rgba(239,68,68,0.4);color:#fca5a5;">REJECTED</span>
+          </div>
+          <div class="contrast-pre">
+Request: GET / (Direct Target Port 3000)
+Defense 1 (Host UFW Firewall):
+  Default Deny Inbound. Only WAF_IP allowed on 3000/tcp.
+Defense 2 (Nginx Origin-Guard):
+  Validation: $http_x_waf_origin_secret == "${ORIGIN_SHARED_SECRET}"
+Action: HTTP 403 Forbidden ("Direct-to-origin access rejected.")</div>
+        </div>
       </div>
     </section>
 
@@ -165,14 +206,25 @@
       </div>
     </section>
 
+    <!-- MITRE ATT&CK Matrix Widget -->
+    <section class="card">
+      <div class="card-title">
+        <span>MITRE ATT&CK&reg; Matrix &bull; Real-Time Threat Correlation</span>
+        <span style="font-size:0.75rem;color:var(--accent-cyan);font-weight:600;">Live Technique Hit Counts</span>
+      </div>
+      <div id="mitreMatrixGrid" class="mitre-grid">
+        <!-- Injected via JavaScript -->
+      </div>
+    </section>
+
     <!-- UBA Entity Behavioral Risk Leaderboard -->
     <section class="card">
       <div class="card-title">
         <span>User Behavior Analytics (UBA) &bull; Entity Risk Leaderboard</span>
-        <span style="font-size:0.75rem;color:var(--accent-cyan);font-weight:600;">Sliding-Window Statistical Profiling</span>
+        <span style="font-size:0.75rem;color:var(--accent-cyan);font-weight:600;">Three-Tier Containment Controller</span>
       </div>
       <p style="font-size:0.75rem;color:var(--text-muted);margin-top:0.25rem;">
-        Continuously models timing jitter (&sigma;<sub>&Delta;t</sub> &lt; 35ms), sequential IDOR objects, headless asset skips, and credential stuffing velocity.
+        Continuously models timing jitter (&sigma;<sub>&Delta;t</sub> &lt; 35ms), TLS fingerprints, sequential IDOR objects, and honey-token tripwires.
       </p>
 
       <div class="table-wrapper">
@@ -180,12 +232,12 @@
           <thead>
             <tr>
               <th>Client IP</th>
-              <th>Decoded Identity</th>
-              <th>UBA Risk Score (0-100)</th>
+              <th>Containment Tier</th>
+              <th>Risk Score</th>
+              <th>TLS Fingerprint</th>
               <th>Timing Jitter</th>
-              <th>IDOR Probes</th>
               <th>Behavioral Indicators</th>
-              <th style="text-align:right;">Containment</th>
+              <th style="text-align:right;">Defensive Actions</th>
             </tr>
           </thead>
           <tbody id="ubaTableBody">
@@ -203,7 +255,7 @@
     <section class="card">
       <div class="card-title">
         <span>Unified Real-Time Security Alert Stream</span>
-        <span style="font-size:0.75rem;color:var(--text-muted);">Click any row to inspect Shannon entropy &amp; headers</span>
+        <span style="font-size:0.75rem;color:var(--text-muted);">Click any row to inspect Shannon entropy, forensics &amp; PCAP download</span>
       </div>
 
       <div class="table-wrapper" style="max-height:420px;overflow-y:auto;">
@@ -214,13 +266,14 @@
               <th>Source</th>
               <th>Client IP</th>
               <th>Target Path / Action</th>
+              <th>MITRE Technique</th>
               <th>Entropy</th>
-              <th style="text-align:right;">Defense</th>
+              <th style="text-align:right;">Forensics / Action</th>
             </tr>
           </thead>
           <tbody id="eventsTableBody">
             <tr>
-              <td colspan="6" style="text-align:center;padding:1.5rem;color:var(--text-dim);">
+              <td colspan="7" style="text-align:center;padding:1.5rem;color:var(--text-dim);">
                 Awaiting incoming events...
               </td>
             </tr>
@@ -236,7 +289,7 @@
     <div class="modal-card">
       <div class="modal-header">
         <h3 style="font-size:0.95rem;font-weight:700;color:#fff;display:flex;align-items:center;gap:6px;">
-          <span style="color:var(--alert-red);">&#x25CF;</span> Transaction Deep-Dive &amp; Shannon Entropy Inspection
+          <span style="color:var(--alert-red);">&#x25CF;</span> Transaction Deep-Dive &amp; Forensic Inspection
         </h3>
         <button class="modal-close" onclick="closeModal()">&times;</button>
       </div>

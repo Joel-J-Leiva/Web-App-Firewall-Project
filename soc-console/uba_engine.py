@@ -1,11 +1,12 @@
-"""Sliding-Window User Behavior Analytics (UBA) Engine.
+"""Sliding-Window User Behavior Analytics (UBA) & Containment Controller.
 
 Analyzes raw Nginx JSON access logs in real time using statistical modeling,
-timing-jitter calculation, and sequential IDOR object extraction to generate
-composite risk scores (0-100) and trigger automated containment.
-
-Dependencies:
-  Pure Python 3 standard library (collections, statistics, math, re, base64, json, time).
+timing-jitter calculation, TLS fingerprint validation, and sequential IDOR object
+extraction to generate composite risk scores (0-100) and execute a Three-Tier
+Containment Strategy:
+  - Tier 1 (Score 45-79):  Adaptive SHA-256 Proof-of-Work Challenge
+  - Tier 2 (Score 80-94):  Layer 7 ModSecurity Edge Block + Forensic RAM PCAP
+  - Tier 3 (Score 95-100): Kernel nftables Prerouting Drop + Forensic RAM PCAP
 """
 
 from __future__ import annotations
@@ -13,14 +14,33 @@ from __future__ import annotations
 import base64
 from collections import defaultdict, deque
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
 import math
+import os
 from pathlib import Path
 import re
+import shutil
+import sqlite3
 import statistics
+import subprocess
+import threading
 import time
 from typing import Any, Callable, Deque, Dict, List, Optional, Set, Tuple
+
+import docker
+
+from database import (
+    insert_event,
+    is_canary_token,
+    mark_canary_triggered,
+    record_ban,
+    remove_ban,
+    upsert_uba_profile,
+)
+from mitre_mapper import map_rule_to_mitre
+from pcap_recorder import trigger_capture
 
 logger = logging.getLogger("uba_engine")
 
@@ -33,21 +53,17 @@ IDOR_REGEX = re.compile(r"/([a-zA-Z0-9_-]+)/(\d+)(?:$|\?|/)")
 
 
 def decode_jwt_sub(auth_header: Optional[str]) -> Optional[str]:
-    """Extract and decode user identity claim (sub or email) from a JWT Bearer token."""
+    """Extract user identity claim from JWT Bearer token."""
     if not auth_header or not auth_header.startswith("Bearer "):
         return None
-
     token = auth_header[7:].strip()
     parts = token.split(".")
     if len(parts) < 2:
         return None
-
     payload_b64 = parts[1]
-    # Add base64 padding if required
     padding = 4 - (len(payload_b64) % 4)
     if padding and padding < 4:
         payload_b64 += "=" * padding
-
     try:
         payload_json = base64.urlsafe_b64decode(payload_b64.encode("ascii")).decode("utf-8", errors="replace")
         payload = json.loads(payload_json)
@@ -58,7 +74,6 @@ def decode_jwt_sub(auth_header: Optional[str]) -> Optional[str]:
             return str(payload.get("sub") or payload.get("email") or payload.get("username") or "")
     except Exception:
         pass
-
     return None
 
 
@@ -70,28 +85,22 @@ class EntityProfile:
         self.ip = ip
         self.user = user
 
-        # Sliding window timestamps of recent requests (last 50 requests)
         self.timestamps: Deque[float] = deque(maxlen=50)
-
-        # IDOR probe tracker: resource_name -> deque of (timestamp, numeric_id)
         self.idor_records: Dict[str, Deque[Tuple[float, int]]] = defaultdict(lambda: deque(maxlen=30))
-
-        # 4xx error timestamps
         self.err_4xx_timestamps: Deque[float] = deque(maxlen=40)
         self.login_fail_timestamps: Deque[float] = deque(maxlen=20)
-
-        # Asset vs API request counts in sliding window
         self.api_requests_no_sec_fetch: Deque[float] = deque(maxlen=30)
         self.asset_requests: Deque[float] = deque(maxlen=50)
 
-        # Risk metrics
         self.risk_score: float = 0.0
+        self.tier: str = "CLEAR"  # CLEAR, POW CHALLENGE, L7 BANNED, KERNEL DROP
         self.active_tags: Set[str] = set()
         self.last_active: float = time.time()
         self.last_jitter_ms: float = 0.0
         self.mean_cadence_sec: float = 0.0
         self.distinct_idor_count: int = 0
         self.err_4xx_count: int = 0
+        self.tls_fingerprint: str = "unknown"
         self.is_banned: bool = False
 
     def update_activity(self, now: float):
@@ -102,185 +111,414 @@ class EntityProfile:
         self.active_tags.add(tag)
 
     def decay_risk(self, now: float):
-        """Apply exponential decay: multiply by 0.92 every 15s of inactivity."""
+        # Half-life decay every 300 seconds of inactivity
         elapsed = now - self.last_active
-        if elapsed >= 15.0:
-            intervals = int(elapsed / 15.0)
-            multiplier = math.pow(0.92, min(intervals, 10))
-            self.risk_score = max(0.0, self.risk_score * multiplier)
-            if self.risk_score < 10.0:
+        if elapsed > 180 and self.risk_score > 0 and self.tier == "CLEAR":
+            decay_factor = math.exp(-0.693 * (elapsed / 300.0))
+            self.risk_score = max(0.0, self.risk_score * decay_factor)
+            if self.risk_score < 20:
                 self.active_tags.clear()
 
 
 class UBAEngine:
-    """Sliding-window behavioral analytics engine."""
+    """Sliding-Window User Behavior Analytics Engine with Three-Tier Containment."""
 
     def __init__(
         self,
-        auto_ban_threshold: float = 80.0,
-        ban_callback: Optional[Callable[[str, str], None]] = None,
+        rules_dir: Path,
+        pow_threshold: float = 45.0,
+        l7_ban_threshold: float = 80.0,
+        kernel_drop_threshold: float = 95.0,
+        waf_container_name: str = "perimeter-waf",
+        alert_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
-        self.auto_ban_threshold = auto_ban_threshold
-        self.ban_callback = ban_callback
-        self.profiles: Dict[str, EntityProfile] = {}
-        self.last_maintenance = time.time()
+        self.rules_dir = rules_dir
+        self.pow_threshold = pow_threshold
+        self.l7_ban_threshold = l7_ban_threshold
+        self.kernel_drop_threshold = kernel_drop_threshold
+        self.waf_container_name = waf_container_name
+        self.alert_callback = alert_callback
+
+        self.threat_intel_file = rules_dir / "threat-intel-ips.txt"
+        self.pow_challenge_file = rules_dir / "pow-challenge-ips.txt"
+        self.canary_tokens_file = rules_dir / "canary-tokens.txt"
+
+        self.entities: Dict[str, EntityProfile] = {}
+        self.banned_ips: Set[str] = set()
+        self.pow_challenged_ips: Set[str] = set()
+        self.kernel_dropped_ips: Set[str] = set()
+        self._lock = threading.Lock()
+
+        self._load_seed_lists()
+
+    def _load_seed_lists(self):
+        """Preload active IPs from rule files."""
+        if self.threat_intel_file.is_file():
+            try:
+                with open(self.threat_intel_file, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if line and not line.startswith("#"):
+                            self.banned_ips.add(line.split("/")[0])
+            except Exception as e:
+                logger.warning(f"Error reading {self.threat_intel_file}: {e}")
+
+        if self.pow_challenge_file.is_file():
+            try:
+                with open(self.pow_challenge_file, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if line and not line.startswith("#"):
+                            self.pow_challenged_ips.add(line.split("/")[0])
+            except Exception as e:
+                logger.warning(f"Error reading {self.pow_challenge_file}: {e}")
 
     def get_or_create_profile(self, ip: str, user: Optional[str] = None) -> EntityProfile:
-        key = ip
-        if key not in self.profiles:
-            self.profiles[key] = EntityProfile(entity_id=key, ip=ip, user=user)
-        else:
-            if user and not self.profiles[key].user:
-                self.profiles[key].user = user
-        return self.profiles[key]
+        entity_id = f"user:{user}" if user else f"ip:{ip}"
+        if entity_id not in self.entities:
+            prof = EntityProfile(entity_id=entity_id, ip=ip, user=user)
+            if ip in self.kernel_dropped_ips:
+                prof.tier = "KERNEL DROP"
+                prof.risk_score = 100.0
+            elif ip in self.banned_ips:
+                prof.tier = "L7 BANNED"
+                prof.risk_score = max(85.0, self.l7_ban_threshold)
+            elif ip in self.pow_challenged_ips:
+                prof.tier = "POW CHALLENGE"
+                prof.risk_score = max(55.0, self.pow_threshold)
+            self.entities[entity_id] = prof
+        return self.entities[entity_id]
 
-    def process_http_record(self, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """Evaluate a single JSON Nginx access log entry against behavioral models."""
-        now = time.time()
-        ip = str(record.get("ip") or "Unknown")
-        if ip in ("127.0.0.1", "localhost", "Unknown"):
+    def reload_nginx(self):
+        """Reload Nginx in perimeter-waf container without dropping connections."""
+        try:
+            client = docker.from_env()
+            container = client.containers.get(self.waf_container_name)
+            res = container.exec_run("nginx -s reload")
+            logger.info(f"Nginx reload signal dispatched: exit_code={res.exit_code}")
+            return
+        except Exception as e:
+            logger.debug(f"Docker SDK reload failed: {e}. Trying shell command...")
+
+        try:
+            subprocess.run(
+                ["docker", "exec", self.waf_container_name, "nginx", "-s", "reload"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+            logger.info("Nginx reload executed via docker CLI.")
+        except Exception as e:
+            logger.debug(f"Docker CLI reload failed: {e}")
+
+    def add_to_pow_challenge(self, ip: str):
+        """Add IP to pow-challenge-ips.txt and reload Nginx."""
+        with self._lock:
+            if ip in self.pow_challenged_ips or ip in self.banned_ips or ip in self.kernel_dropped_ips:
+                return
+            self.pow_challenged_ips.add(ip)
+            try:
+                with open(self.pow_challenge_file, "a", encoding="utf-8") as f:
+                    f.write(f"\n{ip} # UBA Tier-1 PoW Challenge {datetime.now(timezone.utc).isoformat()}\n")
+                logger.info(f"[TIER-1-POW] Enforced PoW challenge for IP: {ip}")
+                self.reload_nginx()
+            except Exception as e:
+                logger.error(f"Failed to update {self.pow_challenge_file}: {e}")
+
+    def add_to_l7_ban(self, ip: str, reason: str = "UBA Score Threshold Exceeded"):
+        """Add IP to threat-intel-ips.txt, remove from pow list, and reload Nginx."""
+        with self._lock:
+            if ip in self.banned_ips:
+                return
+            self.banned_ips.add(ip)
+            self.pow_challenged_ips.discard(ip)
+            try:
+                with open(self.threat_intel_file, "a", encoding="utf-8") as f:
+                    f.write(f"\n{ip} # UBA Tier-2 L7 Ban: {reason} [{datetime.now(timezone.utc).isoformat()}]\n")
+                logger.info(f"[TIER-2-L7] Added {ip} to Threat Intel Blocklist: {reason}")
+                record_ban(ip, "L7 BANNED", reason)
+                self.reload_nginx()
+            except Exception as e:
+                logger.error(f"Failed to update {self.threat_intel_file}: {e}")
+
+    def add_to_kernel_drop(self, ip: str, reason: str = "Severe UBA Anomaly / Canary Reuse"):
+        """Add IP to host nftables blackhole set and ensure L7 ban is applied."""
+        self.add_to_l7_ban(ip, reason)
+        with self._lock:
+            if ip in self.kernel_dropped_ips:
+                return
+            self.kernel_dropped_ips.add(ip)
+
+        cmd = [
+            "nsenter", "-t", "1", "-n",
+            "nft", "add", "element", "inet", "waf_defense", "blackhole_ipv4",
+            f"{{ {ip} timeout 1h }}"
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+            if proc.returncode == 0:
+                logger.info(f"[TIER-3-KERNEL] Kernel nftables blackhole active for IP: {ip}")
+            else:
+                logger.warning(f"[KERNEL-DROP-FALLBACK] Host nftables command returned {proc.returncode}: {proc.stderr.strip()}")
+        except Exception as e:
+            logger.info(f"[KERNEL-DROP-SIMULATED] Host kernel offload simulation mode active for IP {ip}: {e}")
+
+        record_ban(ip, "KERNEL DROP", reason, duration_sec=3600)
+
+    def process_access_record(self, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Evaluate a raw Nginx JSON log entry against all behavioral heuristics."""
+        ip = record.get("ip")
+        if not ip:
             return None
 
-        uri = str(record.get("uri") or "/")
-        status = int(record.get("status") or 200)
-        auth_header = record.get("auth")
+        now = time.time()
+        uri = record.get("uri", "/")
+        status = int(record.get("status", 200))
+        ua = record.get("ua", "")
         sec_fetch = record.get("sec_fetch")
-        user = decode_jwt_sub(auth_header)
+        auth = record.get("auth", "")
+        ssl_proto = record.get("ssl_proto", "")
+        ssl_cipher = record.get("ssl_cipher", "")
+        ssl_curves = record.get("ssl_curves", "")
 
+        user = decode_jwt_sub(auth)
         profile = self.get_or_create_profile(ip, user)
         profile.update_activity(now)
         profile.timestamps.append(now)
 
-        is_api = uri.startswith("/rest/") or uri.startswith("/api/")
-        is_asset = any(uri.lower().endswith(ext) or (ext + "?") in uri.lower() for ext in STATIC_ASSET_EXTENSIONS)
+        # Compute TLS Fingerprint
+        fp_raw = f"{ssl_proto}|{ssl_cipher}|{ssl_curves}"
+        fp_hash = hashlib.sha256(fp_raw.encode()).hexdigest()[:12] if ssl_proto else "plain_http"
+        profile.tls_fingerprint = fp_hash
 
-        if is_asset:
-            profile.asset_requests.append(now)
-        elif is_api and not sec_fetch:
-            profile.api_requests_no_sec_fetch.append(now)
-
-        # Track 4xx errors
-        if 400 <= status < 500:
-            profile.err_4xx_timestamps.append(now)
-            if status == 401 and "/login" in uri:
-                profile.login_fail_timestamps.append(now)
+        anomalies_detected: List[str] = []
 
         # ----------------------------------------------------------------------
-        # DETECTOR 1: Robotic Request Cadence / Low Timing Jitter (UBA-05)
+        # Heuristic 0: Active Honey-Token Canary Check
         # ----------------------------------------------------------------------
-        recent_ts = [t for t in profile.timestamps if now - t <= 60.0]
-        if len(recent_ts) >= 8:
-            intervals = [recent_ts[i] - recent_ts[i - 1] for i in range(1, len(recent_ts))]
-            if intervals:
-                mean_int = statistics.mean(intervals)
-                jitter = statistics.pstdev(intervals) if len(intervals) > 1 else 1.0
+        canary_match = None
+        for probe_str in (auth, uri, ua):
+            if probe_str:
+                for word in probe_str.split():
+                    c_info = is_canary_token(word)
+                    if c_info:
+                        canary_match = c_info
+                        break
+            if canary_match:
+                break
 
-                profile.mean_cadence_sec = round(mean_int, 3)
-                profile.last_jitter_ms = round(jitter * 1000.0, 1)
-
-                # High rate (mean < 1.0s) and unnaturally uniform timing (std dev < 35ms)
-                if mean_int < 1.0 and jitter < 0.035:
-                    profile.add_risk(35.0, "Robotic Cadence")
+        if canary_match:
+            profile.add_risk(100.0, "Canary-Lateral-Movement")
+            anomalies_detected.append(f"CANARY_TOKEN_REUSED: Stolen token '{canary_match['token_value']}' detected!")
+            mark_canary_triggered(canary_match["token_value"])
+            self.add_to_kernel_drop(ip, f"Honey-Token Lateral Movement: {canary_match['token_value']}")
+            profile.tier = "KERNEL DROP"
+            trigger_capture(f"canary_{int(now)}", ip, duration_sec=5)
 
         # ----------------------------------------------------------------------
-        # DETECTOR 2: Sequential IDOR / Object Enumeration (UBA-06)
+        # Heuristic 1: TLS Handshake Fingerprint Mismatch (TLS-01)
+        # ----------------------------------------------------------------------
+        is_desktop_ua = any(b in ua for b in ("Mozilla/5.0", "Chrome/", "Firefox/", "Safari/", "Edge/"))
+        if is_desktop_ua and ssl_proto:
+            # Modern desktop browsers negotiate elliptic curves (X25519, secp256r1)
+            # Python standard ssl or scripted bots often negotiate legacy curves or none
+            is_legacy_or_empty_curves = (not ssl_curves) or ssl_curves in ("none", "-", "")
+            if is_legacy_or_empty_curves:
+                profile.add_risk(30.0, "TLS-Fingerprint-Mismatch")
+                anomalies_detected.append(f"TLS_FINGERPRINT_MISMATCH: Desktop UA but curves='{ssl_curves}'")
+
+        # ----------------------------------------------------------------------
+        # Heuristic 2: Robotic Request Cadence (UBA-05)
+        # ----------------------------------------------------------------------
+        if len(profile.timestamps) >= 8:
+            intervals = [
+                profile.timestamps[i] - profile.timestamps[i - 1]
+                for i in range(1, len(profile.timestamps))
+            ]
+            recent_intervals = intervals[-8:]
+            mean_dt = statistics.mean(recent_intervals)
+            profile.mean_cadence_sec = round(mean_dt, 3)
+
+            if len(recent_intervals) >= 4:
+                pstdev_dt = statistics.pstdev(recent_intervals)
+                profile.last_jitter_ms = round(pstdev_dt * 1000.0, 2)
+                # Extremely low jitter (< 35ms standard deviation) on fast cadence (< 1.0s)
+                if mean_dt < 1.0 and pstdev_dt < 0.035:
+                    profile.add_risk(35.0, "Robotic-Cadence")
+                    anomalies_detected.append(
+                        f"ROBOTIC_CADENCE: Mean dt={mean_dt:.3f}s with jitter sigma={pstdev_dt*1000.0:.1f}ms (< 35ms)"
+                    )
+
+        # ----------------------------------------------------------------------
+        # Heuristic 3: Sequential IDOR Enumeration (UBA-06)
         # ----------------------------------------------------------------------
         idor_match = IDOR_REGEX.search(uri)
         if idor_match:
-            resource = idor_match.group(1).lower()
+            resource_name = idor_match.group(1).lower()
             obj_id = int(idor_match.group(2))
-            profile.idor_records[resource].append((now, obj_id))
+            rec_queue = profile.idor_records[resource_name]
+            rec_queue.append((now, obj_id))
 
-            # Inspect IDs in 60s window for this resource
-            recent_ids = [oid for t, oid in profile.idor_records[resource] if now - t <= 60.0]
-            unique_ids = set(recent_ids)
-            profile.distinct_idor_count = max(profile.distinct_idor_count, len(unique_ids))
-
-            if len(unique_ids) >= 4:
-                profile.add_risk(45.0, "Sequential IDOR")
-
-        # ----------------------------------------------------------------------
-        # DETECTOR 3: Headless API Asset-Skip Ratio (UBA-03)
-        # ----------------------------------------------------------------------
-        recent_api_no_fetch = len([t for t in profile.api_requests_no_sec_fetch if now - t <= 60.0])
-        recent_assets = len([t for t in profile.asset_requests if now - t <= 60.0])
-
-        if recent_api_no_fetch >= 6 and recent_assets == 0:
-            profile.add_risk(25.0, "Headless API")
+            # Count distinct object IDs accessed in the last 60 seconds
+            recent_ids = {oid for ts, oid in rec_queue if now - ts <= 60.0}
+            profile.distinct_idor_count = len(recent_ids)
+            if len(recent_ids) >= 4:
+                profile.add_risk(45.0, "Sequential-IDOR")
+                anomalies_detected.append(
+                    f"SEQUENTIAL_IDOR: Accessed {len(recent_ids)} distinct numeric objects on /{resource_name}/ within 60s"
+                )
 
         # ----------------------------------------------------------------------
-        # DETECTOR 4: 4xx Fuzzing & Credential Stuffing Velocity (UBA-02 / UBA-04)
+        # Heuristic 4: Headless API Direct Access Missing Sec-Fetch-Mode (UBA-03)
         # ----------------------------------------------------------------------
-        recent_4xx = [t for t in profile.err_4xx_timestamps if now - t <= 60.0]
-        recent_login_fails = [t for t in profile.login_fail_timestamps if now - t <= 60.0]
-        profile.err_4xx_count = len(recent_4xx)
-
-        if len(recent_4xx) >= 6 or len(recent_login_fails) >= 4:
-            profile.add_risk(35.0, "4xx Recon / Stuffing")
+        is_api = uri.startswith("/rest/") or uri.startswith("/api/")
+        if is_api:
+            if not sec_fetch or sec_fetch == "-":
+                profile.api_requests_no_sec_fetch.append(now)
+                profile.add_risk(25.0, "Headless-API")
+                anomalies_detected.append("HEADLESS_API: Direct API query missing Sec-Fetch-Mode")
+        elif any(uri.lower().endswith(ext) for ext in STATIC_ASSET_EXTENSIONS):
+            profile.asset_requests.append(now)
 
         # ----------------------------------------------------------------------
-        # AUTO-CONTAINMENT: Risk Score Threshold Trigger
+        # Heuristic 5: High 4xx Reconnaissance Velocity (UBA-02)
         # ----------------------------------------------------------------------
-        if profile.risk_score >= self.auto_ban_threshold and not profile.is_banned:
-            profile.is_banned = True
-            reason = f"UBA Risk Score ({profile.risk_score:.0f}/100) exceeded threshold ({self.auto_ban_threshold}). Tags: {', '.join(profile.active_tags)}"
-            logger.warning(f"[UBA AUTO-BAN TRIGGERED] IP={profile.ip} Reason={reason}")
-            if self.ban_callback:
-                try:
-                    self.ban_callback(profile.ip, reason)
-                except Exception as e:
-                    logger.error(f"Error executing auto-ban callback: {e}")
+        if 400 <= status <= 499:
+            profile.err_4xx_timestamps.append(now)
+            recent_4xx = [t for t in profile.err_4xx_timestamps if now - t <= 60.0]
+            profile.err_4xx_count = len(recent_4xx)
+            if len(recent_4xx) >= 8:
+                profile.add_risk(35.0, "4xx-Recon-Velocity")
+                anomalies_detected.append(f"4XX_RECON_VELOCITY: {len(recent_4xx)} errors generated within 60s")
 
-        # Periodic decay maintenance (every 10s)
-        if now - self.last_maintenance >= 10.0:
-            self.decay_all(now)
-            self.last_maintenance = now
+        # ----------------------------------------------------------------------
+        # Three-Tier Containment Enforcement
+        # ----------------------------------------------------------------------
+        score = profile.risk_score
+        if score >= self.kernel_drop_threshold:
+            if profile.tier != "KERNEL DROP":
+                profile.tier = "KERNEL DROP"
+                self.add_to_kernel_drop(ip, f"UBA Risk {score:.0f} >= {self.kernel_drop_threshold}")
+                trigger_capture(f"kernel_{int(now)}_{ip.replace('.', '_')}", ip, duration_sec=5)
+        elif score >= self.l7_ban_threshold:
+            if profile.tier not in ("L7 BANNED", "KERNEL DROP"):
+                profile.tier = "L7 BANNED"
+                self.add_to_l7_ban(ip, f"UBA Risk {score:.0f} >= {self.l7_ban_threshold}")
+                trigger_capture(f"l7_{int(now)}_{ip.replace('.', '_')}", ip, duration_sec=5)
+        elif score >= self.pow_threshold:
+            if profile.tier == "CLEAR":
+                profile.tier = "POW CHALLENGE"
+                self.add_to_pow_challenge(ip)
 
-        return {
-            "ip": profile.ip,
-            "user": profile.user or "Anonymous",
-            "risk_score": round(profile.risk_score, 1),
-            "jitter_ms": profile.last_jitter_ms,
-            "distinct_idor_count": profile.distinct_idor_count,
-            "err_4xx_count": profile.err_4xx_count,
-            "tags": list(profile.active_tags),
-            "is_banned": profile.is_banned,
-        }
+        # Persist updated profile in SQLite
+        upsert_uba_profile(
+            ip=profile.ip,
+            risk_score=int(profile.risk_score),
+            tier=profile.tier,
+            req_count=len(profile.timestamps),
+            error_count=profile.err_4xx_count,
+            avg_cadence=profile.mean_cadence_sec,
+            std_cadence=profile.last_jitter_ms,
+            idor_count=profile.distinct_idor_count,
+            tls_fingerprint=profile.tls_fingerprint,
+            details={"active_tags": list(profile.active_tags), "anomalies": anomalies_detected},
+        )
 
-    def decay_all(self, now: float):
-        for profile in self.profiles.values():
-            profile.decay_risk(now)
+        if anomalies_detected:
+            tactic, technique = map_rule_to_mitre(
+                rule_id=f"UBA-{profile.tier}",
+                msg="; ".join(anomalies_detected),
+                tags=",".join(profile.active_tags),
+                event_type="UBA_ANOMALY"
+            )
+            event_dict = {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "event_type": "UBA_ANOMALY",
+                "severity": "CRITICAL" if score >= self.l7_ban_threshold else "WARNING",
+                "rule_id": f"UBA-SCORE-{int(score)}",
+                "rule_msg": "; ".join(anomalies_detected),
+                "client_ip": ip,
+                "uri": uri,
+                "mitre_tactic": tactic,
+                "mitre_technique": technique,
+                "risk_score": score,
+                "containment_tier": profile.tier,
+                "tls_fingerprint": profile.tls_fingerprint,
+                "jitter_ms": profile.last_jitter_ms,
+            }
+            insert_event(
+                ts=event_dict["timestamp"],
+                client_ip=ip,
+                event_type="UBA_ANOMALY",
+                severity=event_dict["severity"],
+                rule_id=event_dict["rule_id"],
+                rule_msg=event_dict["rule_msg"],
+                mitre_tactic=tactic,
+                mitre_technique=technique,
+                uri=uri,
+                raw_data=event_dict,
+            )
+            if self.alert_callback:
+                self.alert_callback(event_dict)
+            return event_dict
 
-    def get_leaderboard(self) -> List[Dict[str, Any]]:
-        """Return all active entity profiles ordered by risk score descending."""
-        now = time.time()
-        self.decay_all(now)
+        return None
 
-        results = []
-        for p in sorted(self.profiles.values(), key=lambda x: x.risk_score, reverse=True):
-            results.append({
-                "ip": p.ip,
-                "user": p.user or "Anonymous",
-                "risk_score": round(p.risk_score, 1),
-                "jitter_ms": p.last_jitter_ms,
-                "mean_cadence_sec": p.mean_cadence_sec,
-                "distinct_idor_count": p.distinct_idor_count,
-                "err_4xx_count": p.err_4xx_count,
-                "tags": sorted(list(p.active_tags)),
-                "is_banned": p.is_banned,
-                "last_active_sec_ago": int(now - p.last_active),
-            })
-        return results
+    def get_profiles(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            now = time.time()
+            res = []
+            for prof in self.entities.values():
+                prof.decay_risk(now)
+                res.append({
+                    "entity_id": prof.entity_id,
+                    "ip": prof.ip,
+                    "user": prof.user,
+                    "risk_score": round(prof.risk_score, 1),
+                    "tier": prof.tier,
+                    "active_tags": sorted(list(prof.active_tags)),
+                    "last_active": round(now - prof.last_active, 1),
+                    "last_jitter_ms": prof.last_jitter_ms,
+                    "mean_cadence_sec": prof.mean_cadence_sec,
+                    "distinct_idor_count": prof.distinct_idor_count,
+                    "err_4xx_count": prof.err_4xx_count,
+                    "tls_fingerprint": prof.tls_fingerprint,
+                })
+            res.sort(key=lambda x: x["risk_score"], reverse=True)
+            return res
 
-    def reset_entity(self, ip: str):
-        if ip in self.profiles:
-            p = self.profiles[ip]
-            p.risk_score = 0.0
-            p.active_tags.clear()
-            p.is_banned = False
-            p.timestamps.clear()
-            p.err_4xx_timestamps.clear()
-            p.login_fail_timestamps.clear()
-            p.idor_records.clear()
-            p.distinct_idor_count = 0
-            p.err_4xx_count = 0
+
+def canary_queue_watcher(queue_file: Path, target_tokens_file: Path, reload_func: Callable[[], None]):
+    """Background loop polling new_canaries.queue and appending to canary-tokens.txt."""
+    known_tokens: Set[str] = set()
+    if target_tokens_file.is_file():
+        try:
+            with open(target_tokens_file, "r", encoding="utf-8") as f:
+                for line in f:
+                    token = line.strip()
+                    if token and not token.startswith("#"):
+                        known_tokens.add(token)
+        except Exception:
+            pass
+
+    while True:
+        try:
+            if queue_file.is_file():
+                new_tokens: List[str] = []
+                with open(queue_file, "r", encoding="utf-8") as q:
+                    for line in q:
+                        token = line.strip()
+                        if token and not token.startswith("#") and token not in known_tokens:
+                            new_tokens.append(token)
+                            known_tokens.add(token)
+
+                if new_tokens:
+                    with open(target_tokens_file, "a", encoding="utf-8") as tf:
+                        for tok in new_tokens:
+                            tf.write(f"\n{tok}\n")
+                    logger.info(f"[CANARY-HOTLOAD] Loaded {len(new_tokens)} new canary tokens into {target_tokens_file.name}")
+                    reload_func()
+                    queue_file.unlink(missing_ok=True)
+        except Exception as e:
+            logger.debug(f"Canary watcher error: {e}")
+        time.sleep(2.0)

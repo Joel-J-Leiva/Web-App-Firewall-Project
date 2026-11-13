@@ -8,6 +8,7 @@
 #   2. Server TLS Certificate with Subject Alternative Names (SANs)
 #   3. Client mTLS Certificate & PKCS#12 bundle for SOC Analyst authentication
 #   4. Cryptographic 64-character ORIGIN_SHARED_SECRET token
+#   5. Cryptographic 64-character COOKIE_HMAC_SECRET token
 # ==============================================================================
 
 set -euo pipefail
@@ -58,7 +59,7 @@ MTLS_CLIENT_PASSWORD="${MTLS_CLIENT_PASSWORD:-wafclass}"
 # 3. Check and Generate ORIGIN_SHARED_SECRET
 CURRENT_SECRET="$(grep -E '^ORIGIN_SHARED_SECRET=' "${ENV_FILE}" | cut -d '=' -f2- | tr -d ' "''' || true)"
 if [[ -z "${CURRENT_SECRET}" ]] || [[ "${CURRENT_SECRET}" == "replace_with_64_char_random_hex_token" ]]; then
-    echo -e "\n${BLUE}[1/4] Generating 64-character cryptographic ORIGIN_SHARED_SECRET...${NC}"
+    echo -e "\n${BLUE}[1/5] Generating 64-character cryptographic ORIGIN_SHARED_SECRET...${NC}"
     NEW_SECRET="$(openssl rand -hex 32)"
     if grep -q '^ORIGIN_SHARED_SECRET=' "${ENV_FILE}"; then
         sed -i "s|^ORIGIN_SHARED_SECRET=.*|ORIGIN_SHARED_SECRET=${NEW_SECRET}|" "${ENV_FILE}"
@@ -70,16 +71,31 @@ else
     echo -e "${GREEN}✓ Active ORIGIN_SHARED_SECRET found in .env.${NC}"
 fi
 
-# 4. Prepare Certificates Directory
+# 4. Check and Generate COOKIE_HMAC_SECRET
+CURRENT_COOKIE_SECRET="$(grep -E '^COOKIE_HMAC_SECRET=' "${ENV_FILE}" | cut -d '=' -f2- | tr -d ' "''' || true)"
+if [[ -z "${CURRENT_COOKIE_SECRET}" ]] || [[ "${CURRENT_COOKIE_SECRET}" == "replace_with_64_char_random_hex_token" ]]; then
+    echo -e "\n${BLUE}[2/5] Generating 64-character cryptographic COOKIE_HMAC_SECRET...${NC}"
+    NEW_COOKIE_SECRET="$(openssl rand -hex 32)"
+    if grep -q '^COOKIE_HMAC_SECRET=' "${ENV_FILE}"; then
+        sed -i "s|^COOKIE_HMAC_SECRET=.*|COOKIE_HMAC_SECRET=${NEW_COOKIE_SECRET}|" "${ENV_FILE}"
+    else
+        echo "COOKIE_HMAC_SECRET=${NEW_COOKIE_SECRET}" >> "${ENV_FILE}"
+    fi
+    echo -e "${GREEN}✓ Generated and injected COOKIE_HMAC_SECRET into .env:${NC} ${NEW_COOKIE_SECRET:0:16}... (64 hex characters)"
+else
+    echo -e "${GREEN}✓ Active COOKIE_HMAC_SECRET found in .env.${NC}"
+fi
+
+# 5. Prepare Certificates Directory
 mkdir -p "${CERTS_DIR}"
 chmod 700 "${CERTS_DIR}"
 cd "${CERTS_DIR}"
 
-# 5. Generate Root CA (if not already present)
+# 6. Generate Root CA (if not already present)
 if [[ -f "rootCA.key" ]] && [[ -f "rootCA.crt" ]]; then
-    echo -e "\n${YELLOW}[2/4] Existing Root CA found. Preserving:${NC} rootCA.crt"
+    echo -e "\n${YELLOW}[3/5] Existing Root CA found. Preserving:${NC} rootCA.crt"
 else
-    echo -e "\n${BLUE}[2/4] Generating private Root Certificate Authority (CA)...${NC}"
+    echo -e "\n${BLUE}[3/5] Generating private Root Certificate Authority (CA)...${NC}"
     openssl genrsa -out "rootCA.key" 4096
     chmod 600 "rootCA.key"
 
@@ -90,8 +106,8 @@ else
     echo -e "${GREEN}✓ Root CA created successfully:${NC} ${CERTS_DIR}/rootCA.crt (valid for 10 years)"
 fi
 
-# 6. Generate Server TLS Key and Signed Certificate with SANs
-echo -e "\n${BLUE}[3/4] Generating Server TLS Certificate with Subject Alternative Names (SANs)...${NC}"
+# 7. Generate Server TLS Key and Signed Certificate with SANs
+echo -e "\n${BLUE}[4/5] Generating Server TLS Certificate with Subject Alternative Names (SANs)...${NC}"
 echo -e "   Configuring SANs for: ${BOLD}localhost, waf.local, 127.0.0.1, ${WAF_IP}${NC}"
 
 openssl genrsa -out "server.key" 2048
@@ -122,8 +138,8 @@ rm -f "server.csr" "server_ext.cnf"
 
 echo -e "${GREEN}✓ Server TLS Certificate issued:${NC} ${CERTS_DIR}/server.crt"
 
-# 7. Generate Client mTLS Certificate & PKCS#12 Bundle
-echo -e "\n${BLUE}[4/4] Generating Client mTLS Certificate for Zero-Trust Administration...${NC}"
+# 8. Generate Client mTLS Certificate & PKCS#12 Bundle
+echo -e "\n${BLUE}[5/5] Generating Client mTLS Certificate for Zero-Trust Administration...${NC}"
 
 openssl genrsa -out "client.key" 2048
 chmod 600 "client.key"

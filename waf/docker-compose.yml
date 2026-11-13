@@ -6,12 +6,12 @@ services:
     container_name: perimeter-waf
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
+      - "80:8080"
+      - "443:8443"
     environment:
       - BACKEND=http://${BACKEND_IP:-192.168.1.20}:${BACKEND_PORT:-3000}
-      - PORT=80
-      - SSL_PORT=443
+      - PORT=8080
+      - SSL_PORT=8443
       - NGINX_ALWAYS_TLS_REDIRECT=on
       - PARANOIA=${PARANOIA_LEVEL:-2}
       - BLOCKING_PARANOIA=${PARANOIA_LEVEL:-2}
@@ -34,6 +34,8 @@ services:
       - ./rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:/etc/modsecurity.d/owasp-crs/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:ro
       - ./rules/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf:/etc/modsecurity.d/owasp-crs/rules/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf:ro
       - ./rules/threat-intel-ips.txt:/etc/modsecurity.d/owasp-crs/rules/threat-intel-ips.txt:ro
+      - ./rules/pow-challenge-ips.txt:/etc/modsecurity.d/owasp-crs/rules/pow-challenge-ips.txt:ro
+      - ./rules/canary-tokens.txt:/etc/modsecurity.d/owasp-crs/rules/canary-tokens.txt:ro
       - ./logs:/var/log/modsecurity
       - nginx_uba_logs:/var/log/nginx
     mem_limit: 384m
@@ -60,19 +62,31 @@ services:
     restart: unless-stopped
     ports:
       - "${SOC_PORT:-8443}:8000"
+    pid: "host"
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - SYS_ADMIN
     environment:
-      - AUTO_BAN_THRESHOLD=${AUTO_BAN_THRESHOLD:-3}
-      - UBA_AUTO_BAN_THRESHOLD=${UBA_AUTO_BAN_THRESHOLD:-80}
+      - WAF_IP=${WAF_IP:-192.168.1.10}
+      - SOC_PORT=${SOC_PORT:-8443}
       - PARANOIA_LEVEL=${PARANOIA_LEVEL:-2}
+      - UBA_POW_THRESHOLD=${UBA_POW_THRESHOLD:-45}
+      - UBA_L7_BAN_THRESHOLD=${UBA_L7_BAN_THRESHOLD:-80}
+      - UBA_KERNEL_DROP_THRESHOLD=${UBA_KERNEL_DROP_THRESHOLD:-95}
+      - POW_DIFFICULTY_ZEROS=${POW_DIFFICULTY_ZEROS:-4}
+      - ORIGIN_SHARED_SECRET=${ORIGIN_SHARED_SECRET}
+      - COOKIE_HMAC_SECRET=${COOKIE_HMAC_SECRET}
       - WAF_CONTAINER_NAME=perimeter-waf
     volumes:
-      - ./logs:/app/logs:ro
+      - ./logs:/app/logs:rw
       - nginx_uba_logs:/app/nginx_logs:ro
+      - ram_pcaps:/dev/shm/waf_pcaps:rw
       - ./rules:/app/rules:rw
       - /var/run/docker.sock:/var/run/docker.sock
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
-    mem_limit: 192m
+    mem_limit: 220m
     depends_on:
       - perimeter-waf
       - deception-honeypot
@@ -81,6 +95,11 @@ services:
 
 volumes:
   nginx_uba_logs:
+  ram_pcaps:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=32m"
 
 networks:
   waf_mesh:

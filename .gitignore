@@ -18,9 +18,22 @@ waf/certs/*
 *.p12
 *.pfx
 
-# WAF Audit, Nginx UBA, and Honeypot Logs
-waf/logs/
+# WAF Audit, Nginx UBA, Honeypot Logs & SQLite Databases
+waf/logs/*
+!waf/logs/.gitkeep
 *.log
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.queue
+
+# Packet Captures (PCAPs)
+*.pcap
+*.cap
+dev/shm/
+waf_pcaps/
 
 # Automated Assessment Reports
 reports/*

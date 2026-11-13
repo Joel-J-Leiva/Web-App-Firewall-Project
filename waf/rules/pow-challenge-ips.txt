@@ -1,0 +1,11 @@
+# ==============================================================================
+# Tier-1 Proof-of-Work Challenge IP List
+# ModSecurity Rule: 30010 (@ipMatchFromFile)
+# ==============================================================================
+# Any IP listed below without a valid signed 'waf_clearance' cookie will be
+# redirected (HTTP 302) to /__waf_challenge to solve a local SHA-256 PoW puzzle.
+# Dynamically managed by the UBA Engine (Risk Score 45-79).
+# ==============================================================================
+
+# Seed test fixture (RFC 5737 TEST-NET-2)
+198.51.100.50

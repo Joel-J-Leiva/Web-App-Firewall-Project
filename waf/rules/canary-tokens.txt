@@ -1,0 +1,12 @@
+# ==============================================================================
+# Active Honey-Token Canary String List
+# ModSecurity Rule: 20006 (@pmFromFile)
+# ==============================================================================
+# Dynamically populated by honeypot decoy credentials (AWS keys, JWT secrets, etc.).
+# Any request containing any string from this file is blocked immediately (HTTP 403)
+# and triggers Tier-3 containment.
+# ==============================================================================
+
+# Seed test fixture canary
+AKIA_CANARY_TEST9999
+canary_jwt_test9999

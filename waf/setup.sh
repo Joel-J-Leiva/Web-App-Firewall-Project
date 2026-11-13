@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Perimeter WAF, Deception Honeypot & Local SOC Console Setup
+# Perimeter WAF, Deception Honeypot, UBA & Local SOC Console Setup
 # Component: Raspberry Pi Perimeter Gateway
 # ==============================================================================
 
@@ -23,7 +23,7 @@ echo -e "${CYAN}${BOLD}   Perimeter WAF, Honeypot & Offline SOC/UBA Console Setu
 echo -e "${CYAN}${BOLD}================================================================${NC}"
 
 # 1. Verify Prerequisites (Docker, Compose, OpenSSL)
-echo -e "\n${BLUE}[1/5] Checking system prerequisites...${NC}"
+echo -e "\n${BLUE}[1/6] Checking system prerequisites...${NC}"
 
 if ! command -v docker >/dev/null 2>&1; then
     echo -e "${RED}[ERROR] Docker is not installed or not in PATH.${NC}"
@@ -50,7 +50,7 @@ fi
 echo -e "${GREEN}✓ OpenSSL binary detected:${NC} $(openssl version)"
 
 # 2. Synchronize Environment Configuration (.env)
-echo -e "\n${BLUE}[2/5] Checking environment configuration...${NC}"
+echo -e "\n${BLUE}[2/6] Checking environment configuration...${NC}"
 ENV_FILE="${REPO_ROOT}/.env"
 if [[ ! -f "${ENV_FILE}" ]]; then
     if [[ -f "${REPO_ROOT}/.env.example" ]]; then
@@ -63,8 +63,16 @@ if [[ ! -f "${ENV_FILE}" ]]; then
 fi
 echo -e "${GREEN}✓ Configuration file active:${NC} ${ENV_FILE}"
 
-# 3. Check and Generate Local PKI & mTLS Certificates
-echo -e "\n${BLUE}[3/5] Verifying local PKI & mTLS certificates...${NC}"
+# 3. Initialize Rule Files
+echo -e "\n${BLUE}[3/6] Initializing dynamic threat feed and canary rule files...${NC}"
+RULES_DIR="${SCRIPT_DIR}/rules"
+mkdir -p "${RULES_DIR}"
+touch "${RULES_DIR}/threat-intel-ips.txt" "${RULES_DIR}/pow-challenge-ips.txt" "${RULES_DIR}/canary-tokens.txt"
+chmod 666 "${RULES_DIR}/threat-intel-ips.txt" "${RULES_DIR}/pow-challenge-ips.txt" "${RULES_DIR}/canary-tokens.txt"
+echo -e "${GREEN}✓ Threat rules files active:${NC} ${RULES_DIR}"
+
+# 4. Check and Generate Local PKI & mTLS Certificates
+echo -e "\n${BLUE}[4/6] Verifying local PKI & mTLS certificates...${NC}"
 CERTS_DIR="${SCRIPT_DIR}/certs"
 if [[ ! -f "${CERTS_DIR}/server.crt" ]] || [[ ! -f "${CERTS_DIR}/soc-analyst-client.p12" ]]; then
     echo -e "${YELLOW}[!] PKI certificates missing. Invoking generate-pki.sh...${NC}"
@@ -80,17 +88,28 @@ set -a
 source "${ENV_FILE}"
 set +a
 
-# 4. Prepare ModSecurity & Honeypot Log Directory & Permissions
-echo -e "\n${BLUE}[4/5] Preparing log volumes and container write permissions...${NC}"
+# 5. Initialize Host nftables Blackhole Set (if nftables is present on host)
+echo -e "\n${BLUE}[5/6] Checking host nftables hardware/kernel acceleration...${NC}"
+if command -v nft >/dev/null 2>&1; then
+    echo -e "  -> Initializing inet waf_defense table and blackhole set..."
+    sudo nft add table inet waf_defense 2>/dev/null || true
+    sudo nft 'add chain inet waf_defense prerouting { type filter hook prerouting priority -150; policy accept; }' 2>/dev/null || true
+    sudo nft 'add set inet waf_defense blackhole_ipv4 { type ipv4_addr; flags dynamic, timeout; }' 2>/dev/null || true
+    sudo nft 'add rule inet waf_defense prerouting ip saddr @blackhole_ipv4 drop' 2>/dev/null || true
+    echo -e "${GREEN}✓ Kernel nftables prerouting drop hook active (priority -150).${NC}"
+else
+    echo -e "${YELLOW}[!] 'nft' utility not found on host. Tier-3 kernel drop will execute in container simulation mode.${NC}"
+fi
+
+# 6. Prepare ModSecurity & Honeypot Log Directory & Permissions
 LOGS_DIR="${SCRIPT_DIR}/logs"
 mkdir -p "${LOGS_DIR}"
 chmod 777 "${LOGS_DIR}"
-touch "${LOGS_DIR}/audit.log" "${LOGS_DIR}/honeypot.log"
-chmod 666 "${LOGS_DIR}/audit.log" "${LOGS_DIR}/honeypot.log"
-echo -e "${GREEN}✓ Log volumes initialized:${NC} ${LOGS_DIR}"
+touch "${LOGS_DIR}/audit.log" "${LOGS_DIR}/honeypot.log" "${LOGS_DIR}/soc_telemetry.db"
+chmod 666 "${LOGS_DIR}/audit.log" "${LOGS_DIR}/honeypot.log" "${LOGS_DIR}/soc_telemetry.db"
 
-# 5. Build & Launch Containers
-echo -e "\n${BLUE}[5/5] Building and launching WAF, Honeypot & SOC Console stack...${NC}"
+# 7. Build & Launch Containers
+echo -e "\n${BLUE}[6/6] Building and launching WAF, Honeypot & SOC Console stack...${NC}"
 cd "${SCRIPT_DIR}"
 ${COMPOSE_CMD} up -d --build
 
@@ -98,14 +117,7 @@ echo -e "\n${CYAN}Verifying active containers...${NC}"
 sleep 3
 ${COMPOSE_CMD} ps
 
-echo -e "\n${GREEN}${BOLD}✓ Perimeter Defense Stack Successfully Deployed!${NC}"
-echo -e "----------------------------------------------------------------"
-echo -e "  - HTTPS Perimeter Gateway: ${BOLD}https://${WAF_IP:-192.168.1.10}:443${NC} (HTTP port 80 redirects to 443)"
-echo -e "  - Offline SOC/UBA Console: ${BOLD}http://${WAF_IP:-192.168.1.10}:${SOC_PORT:-8443}${NC}"
-echo -e "  - Deception Trap Endpoints: ${BOLD}/.env, /.git, /wp-admin, /phpmyadmin, /backup.sql${NC}"
-echo -e "  - Target Origin Upstream:  ${BOLD}http://${BACKEND_IP}:${BACKEND_PORT}${NC}"
-echo -e "  - Active Paranoia Level:   ${BOLD}PL${PARANOIA_LEVEL:-2}${NC}"
-echo -e "  - RAM Limit Allocation:    ${BOLD}< 640 MB (RPi optimized)${NC}"
-echo -e "----------------------------------------------------------------"
-echo -e "\nRun the Purple-Team & UBA automated evaluation suite:"
-echo -e "  ${CYAN}python3 ../scripts/purple-team-suite.py${NC}\n"
+echo -e "\n${GREEN}${BOLD}✓ Perimeter Gateway deployment successful!${NC}"
+echo -e "  - HTTPS WAF Gateway:     ${BOLD}https://${WAF_IP:-192.168.1.10}:${SSL_PORT:-443}/${NC}"
+echo -e "  - Local SOC Dashboard:   ${BOLD}http://${WAF_IP:-192.168.1.10}:${SOC_PORT:-8443}/${NC}"
+echo -e "  - Proof-of-Work Gate:    ${BOLD}http://${WAF_IP:-192.168.1.10}/__waf_challenge${NC}"

@@ -15,3 +15,4 @@ COPY honeypot.py .
 EXPOSE 9090
 
 CMD ["python3", "honeypot.py"]
+
