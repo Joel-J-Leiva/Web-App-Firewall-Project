@@ -108,7 +108,7 @@ CANARY_QUEUE = resolve_path([
 ])
 
 # Cryptographic and threshold parameters
-WAF_IP = os.getenv("WAF_IP", "192.168.1.10")
+WAF_IP = os.getenv("WAF_IP", "192.168.50.10")
 SOC_PORT = int(os.getenv("SOC_PORT", "8443"))
 POW_DIFFICULTY_ZEROS = int(os.getenv("POW_DIFFICULTY_ZEROS", "4"))
 UBA_POW_THRESHOLD = float(os.getenv("UBA_POW_THRESHOLD", "45"))

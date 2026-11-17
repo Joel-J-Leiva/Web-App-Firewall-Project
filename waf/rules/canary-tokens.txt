@@ -10,3 +10,4 @@
 # Seed test fixture canary
 AKIA_CANARY_TEST9999
 canary_jwt_test9999
+

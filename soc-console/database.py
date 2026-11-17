@@ -387,3 +387,4 @@ def get_mitre_counts() -> Dict[str, int]:
 
 # Auto-initialize database on module import
 init_db()
+

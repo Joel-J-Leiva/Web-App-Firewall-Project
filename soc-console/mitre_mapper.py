@@ -75,3 +75,4 @@ def map_rule_to_mitre(
         return "Initial Access", "T1595 - Active Protocol Violation / Header Anomaly"
 
     return "Initial Access", "T1190 - Exploit Public-Facing Application (Generic Web Anomaly)"
+

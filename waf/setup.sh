@@ -118,6 +118,6 @@ sleep 3
 ${COMPOSE_CMD} ps
 
 echo -e "\n${GREEN}${BOLD}✓ Perimeter Gateway deployment successful!${NC}"
-echo -e "  - HTTPS WAF Gateway:     ${BOLD}https://${WAF_IP:-192.168.1.10}:${SSL_PORT:-443}/${NC}"
-echo -e "  - Local SOC Dashboard:   ${BOLD}http://${WAF_IP:-192.168.1.10}:${SOC_PORT:-8443}/${NC}"
-echo -e "  - Proof-of-Work Gate:    ${BOLD}http://${WAF_IP:-192.168.1.10}/__waf_challenge${NC}"
+echo -e "  - HTTPS WAF Gateway:     ${BOLD}https://${WAF_IP:-192.168.50.10}:${SSL_PORT:-443}/${NC}"
+echo -e "  - Local SOC Dashboard:   ${BOLD}http://${WAF_IP:-192.168.50.10}:${SOC_PORT:-8443}/${NC}"
+echo -e "  - Proof-of-Work Gate:    ${BOLD}http://${WAF_IP:-192.168.50.10}/__waf_challenge${NC}"

@@ -72,8 +72,8 @@ def load_env_config() -> Dict[str, str]:
 
     candidates = [repo_root / ".env", script_dir / ".env", repo_root / ".env.example"]
     config: Dict[str, str] = {
-        "WAF_IP": "192.168.1.10",
-        "BACKEND_IP": "192.168.1.20",
+        "WAF_IP": "192.168.50.10",
+        "BACKEND_IP": "192.168.50.1",
         "BACKEND_PORT": "3000",
         "SOC_PORT": "8443",
         "PARANOIA_LEVEL": "2",
@@ -436,9 +436,9 @@ def main():
     args = parser.parse_args()
 
     config = load_env_config()
-    waf_url = args.target_waf or f"https://{config.get('WAF_IP', '192.168.1.10')}"
-    backend_url = args.target_backend or f"http://{config.get('BACKEND_IP', '192.168.1.20')}:{config.get('BACKEND_PORT', '3000')}"
-    soc_url = args.target_soc or f"http://{config.get('WAF_IP', '192.168.1.10')}:{config.get('SOC_PORT', '8443')}"
+    waf_url = args.target_waf or f"https://{config.get('WAF_IP', '192.168.50.10')}"
+    backend_url = args.target_backend or f"http://{config.get('BACKEND_IP', '192.168.50.1')}:{config.get('BACKEND_PORT', '3000')}"
+    soc_url = args.target_soc or f"http://{config.get('WAF_IP', '192.168.50.10')}:{config.get('SOC_PORT', '8443')}"
 
     script_dir = Path(__file__).resolve().parent
     report_file = script_dir.parent / "reports" / "waf-uba-forensic-report.md"
