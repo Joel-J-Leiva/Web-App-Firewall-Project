@@ -1,0 +1,43 @@
+# Dependabot configuration for House of Hearts Network repositories
+# Enables daily automated dependency tracking for npm, Docker base images, and GitHub Actions
+version: 2
+updates:
+  # 1. Automated npm dependencies tracking
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "daily"
+      time: "04:00"
+      timezone: "America/New_York"
+    open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
+      - "automated-patch"
+    commit-message:
+      prefix: "chore(deps)"
+
+  # 2. Automated Dockerfile base image patching (e.g. node:20-alpine, nginx:alpine)
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "daily"
+      time: "04:30"
+      timezone: "America/New_York"
+    open-pull-requests-limit: 5
+    labels:
+      - "docker-base-patch"
+    commit-message:
+      prefix: "chore(docker)"
+
+  # 3. Automated GitHub Actions workflow version patching
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "sunday"
+      time: "05:00"
+      timezone: "America/New_York"
+    labels:
+      - "actions-patch"
+    commit-message:
+      prefix: "chore(ci)"

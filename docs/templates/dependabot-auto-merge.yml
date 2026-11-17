@@ -1,0 +1,36 @@
+name: Dependabot Auto-Merge (Safe Minor & Patch Updates)
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+
+permissions:
+  pull-requests: write
+  contents: write
+
+jobs:
+  auto-merge:
+    name: Evaluate & Auto-Merge
+    runs-on: ubuntu-latest
+    if: github.actor == 'dependabot[bot]'
+    steps:
+      - name: Fetch Dependabot Metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@v2
+        with:
+          github-token: "${{ secrets.GITHUB_TOKEN }}"
+
+      - name: Approve and Auto-Merge Non-Major Updates
+        # Excludes breaking major version increments (e.g. v1 -> v2)
+        if: steps.metadata.outputs.update-type != 'version-update:semver-major'
+        run: |
+          echo "Approving PR: ${{ github.event.pull_request.html_url }}"
+          gh pr review --approve "$PR_URL"
+          echo "Enabling auto-merge with squash commit"
+          gh pr merge --auto --squash "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

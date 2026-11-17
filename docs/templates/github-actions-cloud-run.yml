@@ -1,0 +1,67 @@
+name: Continuous Deployment to Cloud Run (Workload Identity Federation)
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  id-token: write # Required for GitHub Actions OIDC token generation
+
+env:
+  PROJECT_ID: house-of-hearts-network
+  REGION: us-central1
+  GAR_REPOSITORY: app-containers
+  SERVICE_NAME: ${{ github.event.repository.name }}
+  # Replace 123456789012 with your GCP Project Number
+  WIF_PROVIDER: projects/123456789012/locations/global/workloadIdentityPools/github-actions-pool/providers/github-actions-provider
+  WIF_SERVICE_ACCOUNT: cloud-run-deployer@house-of-hearts-network.iam.gserviceaccount.com
+
+jobs:
+  build-and-deploy:
+    name: Build Container & Deploy to Cloud Run
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation
+        id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          token_format: access_token
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.WIF_SERVICE_ACCOUNT }}
+
+      - name: Log In to Artifact Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGION }}-docker.pkg.dev
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+
+      - name: Build and Push Docker Container
+        run: |
+          IMAGE_TAG="${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.GAR_REPOSITORY }}/${{ env.SERVICE_NAME }}:${{ github.sha }}"
+          LATEST_TAG="${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.GAR_REPOSITORY }}/${{ env.SERVICE_NAME }}:latest"
+          
+          echo "Building image: $IMAGE_TAG"
+          docker build -t "$IMAGE_TAG" -t "$LATEST_TAG" .
+          docker push "$IMAGE_TAG"
+          docker push "$LATEST_TAG"
+          
+          echo "IMAGE_DEPLOY_TAG=$IMAGE_TAG" >> $GITHUB_ENV
+
+      - name: Deploy Revision to Google Cloud Run
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.SERVICE_NAME }}
+          region: ${{ env.REGION }}
+          image: ${{ env.IMAGE_DEPLOY_TAG }}
+          flags: |
+            --min-instances=0
+            --max-instances=10
+            --allow-unauthenticated
+            --startup-probe=httpGet.path=/healthz,periodSeconds=5,failureThreshold=3
+            --liveness-probe=httpGet.path=/healthz,periodSeconds=15,failureThreshold=3
