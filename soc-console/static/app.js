@@ -41,6 +41,17 @@ function showToast(message, isError = false) {
   }, 3500);
 }
 
+// HTML Entity Escaper for Strict DOM-XSS Protection (CWE-79)
+function escapeHtml(str) {
+  if (str === null || str === undefined) return "";
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
 // -----------------------------------------------------------------------------
 // Native HTML5 Canvas Donut Chart (Zero External CDN Libraries)
 // -----------------------------------------------------------------------------
@@ -297,22 +308,22 @@ function renderUbaTable() {
     const fp = ent.tls_fingerprint || "unknown";
 
     tr.innerHTML = `
-      <td><strong style="color:#fff;font-family:monospace;">${ent.ip}</strong></td>
-      <td><span class="tier-badge ${tierClass}">${tier}</span></td>
+      <td><strong style="color:#fff;font-family:monospace;">${escapeHtml(ent.ip)}</strong></td>
+      <td><span class="tier-badge ${escapeHtml(tierClass)}">${escapeHtml(tier)}</span></td>
       <td>
         <div class="risk-meter">
           <div class="risk-bar"><div class="risk-fill" style="width:${score}%;background:${fillColor};"></div></div>
           <span style="font-weight:700;color:${fillColor};font-family:monospace;">${score}</span>
         </div>
       </td>
-      <td><code style="color:var(--accent-cyan);font-size:0.72rem;">${fp}</code></td>
-      <td><span style="color:#cbd5e1;font-family:monospace;">${jitter}</span></td>
-      <td><span style="color:var(--text-muted);font-size:0.72rem;">${tags}</span></td>
+      <td><code style="color:var(--accent-cyan);font-size:0.72rem;">${escapeHtml(fp)}</code></td>
+      <td><span style="color:#cbd5e1;font-family:monospace;">${escapeHtml(jitter)}</span></td>
+      <td><span style="color:var(--text-muted);font-size:0.72rem;">${escapeHtml(tags)}</span></td>
       <td style="text-align:right;">
         <div style="display:inline-flex;gap:4px;">
-          <button class="btn-attack" style="padding:0.2rem 0.45rem;font-size:0.68rem;" onclick="manageBanAction('${ent.ip}', 'ban')">L7 Ban</button>
-          <button class="btn-attack" style="padding:0.2rem 0.45rem;font-size:0.68rem;background:rgba(139,92,246,0.2);border-color:rgba(139,92,246,0.4);color:#c084fc;" onclick="manageBanAction('${ent.ip}', 'promote_kernel')">Kernel</button>
-          <button class="btn-attack" style="padding:0.2rem 0.45rem;font-size:0.68rem;" onclick="manageBanAction('${ent.ip}', 'unban')">Unban</button>
+          <button class="btn-attack" style="padding:0.2rem 0.45rem;font-size:0.68rem;" onclick="manageBanAction('${escapeHtml(ent.ip)}', 'ban')">L7 Ban</button>
+          <button class="btn-attack" style="padding:0.2rem 0.45rem;font-size:0.68rem;background:rgba(139,92,246,0.2);border-color:rgba(139,92,246,0.4);color:#c084fc;" onclick="manageBanAction('${escapeHtml(ent.ip)}', 'promote_kernel')">Kernel</button>
+          <button class="btn-attack" style="padding:0.2rem 0.45rem;font-size:0.68rem;" onclick="manageBanAction('${escapeHtml(ent.ip)}', 'unban')">Unban</button>
         </div>
       </td>
     `;
@@ -340,23 +351,31 @@ function renderEventsTable() {
     const uri = evt.uri || "/";
     const mitre = evt.mitre_technique || "T1190";
     const entropy = evt.entropy !== undefined ? evt.entropy : "-";
+    const pcapTarget = evt.capture_id || evt.incident_id || (evt.raw_data && evt.raw_data.capture_id) || 'recent';
 
     tr.innerHTML = `
-      <td style="color:#94a3b8;font-family:monospace;">${timeStr}</td>
-      <td><span class="badge-tag" style="background:rgba(59,130,246,0.15);">${src}</span></td>
-      <td><strong style="color:#fff;font-family:monospace;">${ip}</strong></td>
-      <td style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:monospace;color:#cbd5e1;">${uri}</td>
-      <td><span style="color:var(--accent-cyan);font-weight:600;font-size:0.72rem;">${mitre}</span></td>
-      <td><span style="font-family:monospace;color:#a5b4fc;">${entropy}</span></td>
+      <td style="color:#94a3b8;font-family:monospace;">${escapeHtml(timeStr)}</td>
+      <td><span class="badge-tag" style="background:rgba(59,130,246,0.15);">${escapeHtml(src)}</span></td>
+      <td><strong style="color:#fff;font-family:monospace;">${escapeHtml(ip)}</strong></td>
+      <td style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:monospace;color:#cbd5e1;">${escapeHtml(uri)}</td>
+      <td><span style="color:var(--accent-cyan);font-weight:600;font-size:0.72rem;">${escapeHtml(mitre)}</span></td>
+      <td><span style="font-family:monospace;color:#a5b4fc;">${escapeHtml(entropy)}</span></td>
       <td style="text-align:right;">
         <div style="display:inline-flex;gap:6px;align-items:center;">
-          <a class="btn-pcap" href="/api/pcap/${evt.id || 'recent'}" target="_blank" onclick="event.stopPropagation();">
+          <a class="btn-pcap" href="/api/pcap/${encodeURIComponent(pcapTarget)}" target="_blank" onclick="event.stopPropagation();">
             <span>&#x1F4BE;</span> PCAP
           </a>
-          <button class="btn-attack" style="padding:0.2rem 0.45rem;font-size:0.68rem;" onclick="event.stopPropagation(); inspectEvent(${JSON.stringify(evt).replace(/"/g, '&quot;')})">Inspect</button>
+          <button class="btn-attack btn-inspect" style="padding:0.2rem 0.45rem;font-size:0.68rem;">Inspect</button>
         </div>
       </td>
     `;
+    const inspectBtn = tr.querySelector(".btn-inspect");
+    if (inspectBtn) {
+      inspectBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        inspectEvent(evt);
+      });
+    }
     tr.onclick = () => inspectEvent(evt);
     tbody.appendChild(tr);
   });
@@ -450,17 +469,17 @@ function inspectEvent(evt) {
 
   content.innerHTML = `
     <div style="display:grid;grid-template-columns:120px 1fr;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--card-border);">
-      <span style="color:var(--text-muted);">Timestamp:</span><span style="color:#fff;font-family:monospace;">${evt.timestamp}</span>
-      <span style="color:var(--text-muted);">Event Type:</span><span style="color:var(--accent-blue);font-weight:700;">${evt.event_type}</span>
-      <span style="color:var(--text-muted);">Client IP:</span><span style="color:#fff;font-family:monospace;">${evt.client_ip}</span>
-      <span style="color:var(--text-muted);">Target URI:</span><span style="color:#38bdf8;font-family:monospace;word-break:break-all;">${evt.uri || '/'}</span>
-      <span style="color:var(--text-muted);">Rule ID:</span><span style="color:var(--alert-red);font-family:monospace;">${evt.rule_id}</span>
-      <span style="color:var(--text-muted);">MITRE Mapping:</span><span style="color:var(--accent-cyan);font-weight:600;">${evt.mitre_tactic} &bull; ${evt.mitre_technique}</span>
-      <span style="color:var(--text-muted);">Shannon Entropy:</span><span style="color:#a5b4fc;font-family:monospace;">${evt.entropy !== undefined ? evt.entropy : 'N/A'} bits/byte</span>
+      <span style="color:var(--text-muted);">Timestamp:</span><span style="color:#fff;font-family:monospace;">${escapeHtml(evt.timestamp)}</span>
+      <span style="color:var(--text-muted);">Event Type:</span><span style="color:var(--accent-blue);font-weight:700;">${escapeHtml(evt.event_type)}</span>
+      <span style="color:var(--text-muted);">Client IP:</span><span style="color:#fff;font-family:monospace;">${escapeHtml(evt.client_ip)}</span>
+      <span style="color:var(--text-muted);">Target URI:</span><span style="color:#38bdf8;font-family:monospace;word-break:break-all;">${escapeHtml(evt.uri || '/')}</span>
+      <span style="color:var(--text-muted);">Rule ID:</span><span style="color:var(--alert-red);font-family:monospace;">${escapeHtml(evt.rule_id)}</span>
+      <span style="color:var(--text-muted);">MITRE Mapping:</span><span style="color:var(--accent-cyan);font-weight:600;">${escapeHtml(evt.mitre_tactic)} &bull; ${escapeHtml(evt.mitre_technique)}</span>
+      <span style="color:var(--text-muted);">Shannon Entropy:</span><span style="color:#a5b4fc;font-family:monospace;">${escapeHtml(evt.entropy !== undefined ? evt.entropy : 'N/A')} bits/byte</span>
     </div>
     <div>
       <div style="font-weight:700;color:#fff;margin-bottom:4px;">Rule Description / Anomaly Details:</div>
-      <div style="background:#020617;padding:8px;border-radius:4px;border:1px solid var(--card-border);color:#cbd5e1;font-family:monospace;">${evt.rule_msg || 'No additional message logged.'}</div>
+      <div style="background:#020617;padding:8px;border-radius:4px;border:1px solid var(--card-border);color:#cbd5e1;font-family:monospace;">${escapeHtml(evt.rule_msg || 'No additional message logged.')}</div>
     </div>
   `;
   modal.style.display = "flex";

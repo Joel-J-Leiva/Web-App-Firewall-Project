@@ -15,6 +15,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import time
@@ -22,6 +23,9 @@ from typing import Dict, Optional, Tuple
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("honeypot")
+
+def sanitize_log_val(val: str, max_len: int = 128) -> str:
+    return re.sub(r'[\r\n\x00-\x1f]', '', str(val))[:max_len]
 
 TARPIT_DELAY_SECONDS = 1.5
 
@@ -104,7 +108,7 @@ def mint_canaries(client_ip: str) -> Tuple[str, str]:
             q.write(f"{canary_key}\n")
             q.write(f"{canary_jwt}\n")
 
-        logger.info(f"[CANARY-MINT] Minted canaries for IP {client_ip}: {canary_key}, {canary_jwt}")
+        logger.info(f"[CANARY-MINT] Minted canaries for IP {sanitize_log_val(client_ip)}: {canary_key}, {canary_jwt}")
     except Exception as e:
         logger.warning(f"Error persisting canary token: {e}")
 

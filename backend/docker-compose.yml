@@ -8,7 +8,7 @@ services:
     ports:
       - "${BACKEND_PORT:-3000}:3000"
     environment:
-      - ORIGIN_SHARED_SECRET=${ORIGIN_SHARED_SECRET}
+      - ORIGIN_SHARED_SECRET=${ORIGIN_SHARED_SECRET:?ORIGIN_SHARED_SECRET must be set}
       - NGINX_ENVSUBST_FILTER=ORIGIN_SHARED_SECRET
     volumes:
       - ./nginx-origin-guard.conf:/etc/nginx/templates/default.conf.template:ro

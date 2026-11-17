@@ -68,7 +68,7 @@ echo -e "\n${BLUE}[3/6] Initializing dynamic threat feed and canary rule files..
 RULES_DIR="${SCRIPT_DIR}/rules"
 mkdir -p "${RULES_DIR}"
 touch "${RULES_DIR}/threat-intel-ips.txt" "${RULES_DIR}/pow-challenge-ips.txt" "${RULES_DIR}/canary-tokens.txt"
-chmod 666 "${RULES_DIR}/threat-intel-ips.txt" "${RULES_DIR}/pow-challenge-ips.txt" "${RULES_DIR}/canary-tokens.txt"
+chmod 664 "${RULES_DIR}/threat-intel-ips.txt" "${RULES_DIR}/pow-challenge-ips.txt" "${RULES_DIR}/canary-tokens.txt"
 echo -e "${GREEN}✓ Threat rules files active:${NC} ${RULES_DIR}"
 
 # 4. Check and Generate Local PKI & mTLS Certificates
@@ -104,9 +104,9 @@ fi
 # 6. Prepare ModSecurity & Honeypot Log Directory & Permissions
 LOGS_DIR="${SCRIPT_DIR}/logs"
 mkdir -p "${LOGS_DIR}"
-chmod 777 "${LOGS_DIR}"
+chmod 775 "${LOGS_DIR}"
 touch "${LOGS_DIR}/audit.log" "${LOGS_DIR}/honeypot.log" "${LOGS_DIR}/soc_telemetry.db"
-chmod 666 "${LOGS_DIR}/audit.log" "${LOGS_DIR}/honeypot.log" "${LOGS_DIR}/soc_telemetry.db"
+chmod 664 "${LOGS_DIR}/audit.log" "${LOGS_DIR}/honeypot.log" "${LOGS_DIR}/soc_telemetry.db"
 
 # 7. Build & Launch Containers
 echo -e "\n${BLUE}[6/6] Building and launching WAF, Honeypot & SOC Console stack...${NC}"
@@ -114,8 +114,29 @@ cd "${SCRIPT_DIR}"
 ${COMPOSE_CMD} up -d --build
 
 echo -e "\n${CYAN}Verifying active containers...${NC}"
-sleep 3
+sleep 4
 ${COMPOSE_CMD} ps
+
+# Assert that all required services are running
+REQUIRED_SERVICES=("perimeter-waf" "deception-honeypot" "soc-console")
+FAILED_SERVICES=()
+
+for svc in "${REQUIRED_SERVICES[@]}"; do
+    # Strictly check running state scoped to each compose service (CodeRabbit Finding)
+    RUNNING_ID="$(${COMPOSE_CMD} ps --status running -q "${svc}" 2>/dev/null || true)"
+    if [[ -z "${RUNNING_ID}" ]]; then
+        FAILED_SERVICES+=("${svc}")
+    fi
+done
+
+if [[ ${#FAILED_SERVICES[@]} -gt 0 ]]; then
+    echo -e "${RED}[ERROR] Service deployment failed! Containers not running: ${FAILED_SERVICES[*]}${NC}"
+    for svc in "${FAILED_SERVICES[@]}"; do
+        echo -e "${YELLOW}--- Logs for ${svc} ---${NC}"
+        ${COMPOSE_CMD} logs --tail 30 "${svc}" || true
+    done
+    exit 1
+fi
 
 echo -e "\n${GREEN}${BOLD}✓ Perimeter Gateway deployment successful!${NC}"
 echo -e "  - HTTPS WAF Gateway:     ${BOLD}https://${WAF_IP:-192.168.50.10}:${SSL_PORT:-443}/${NC}"

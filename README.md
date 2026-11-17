@@ -278,7 +278,7 @@ sudo ./network/setup-laptop-ap.sh
 
 # 2. Deploy Juice Shop & Origin Guard
 cd backend
-docker compose up -d
+docker compose --env-file ../.env up -d
 
 # 3. Harden Host Firewall (Anti-Bypass + Hotspot DHCP/DNS)
 chmod +x harden-firewall.sh

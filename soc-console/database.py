@@ -151,7 +151,14 @@ def insert_event(
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (ts, client_ip, event_type, severity, rule_id, rule_msg, mitre_tactic, mitre_technique, uri, raw_str)
                 )
-                return cur.lastrowid or 0
+                row_id = cur.lastrowid or 0
+                # Bounded retention pruning: keep latest 10,000 events to prevent MicroSD wear
+                if row_id % 500 == 0:
+                    conn.execute("""
+                        DELETE FROM security_events 
+                        WHERE id < (SELECT id FROM security_events ORDER BY id DESC LIMIT 1 OFFSET 10000)
+                    """)
+                return row_id
         finally:
             conn.close()
 

@@ -12,13 +12,15 @@ import logging
 import os
 from pathlib import Path
 import shutil
+import ipaddress
+import re
 import struct
 import subprocess
 import threading
 import time
 from typing import Optional
 
-from database import record_pcap_capture
+from database import get_pcap_capture, record_pcap_capture
 
 logger = logging.getLogger("pcap_recorder")
 
@@ -37,6 +39,7 @@ if not RAM_PCAP_DIR.is_dir():
     RAM_PCAP_DIR.mkdir(parents=True, exist_ok=True)
 
 MAX_PCAP_STORAGE_BYTES = 20 * 1024 * 1024  # 20 MB cap
+_capture_semaphore = threading.Semaphore(1)
 
 
 def enforce_quota():
@@ -84,38 +87,90 @@ def write_synthetic_pcap(filepath: Path, ip: str, duration_sec: float = 5.0):
 
 
 def capture_worker(incident_id: str, ip: str, duration_sec: int = 5):
-    """Background worker executing bounded tcpdump or fallback capture."""
-    enforce_quota()
-    out_file = RAM_PCAP_DIR / f"{incident_id}.pcap"
-    has_tcpdump = shutil.which("tcpdump") is not None
+    """Background worker executing bounded tcpdump or fallback capture with strict RAM limits."""
+    # Sanitize incident_id to alphanumeric and safe delimiters
+    clean_incident = re.sub(r'[^A-Za-z0-9_.-]', '_', incident_id)[:64]
+    out_file = RAM_PCAP_DIR / f"{clean_incident}.pcap"
+    if out_file.is_file() and out_file.stat().st_size > 0:
+        logger.debug(f"[PCAP-RECORD] Incident {clean_incident} already captured. Skipping.")
+        return
 
-    if has_tcpdump:
+    # Wait with bounded timeout rather than immediately dropping distinct incidents (CodeRabbit Finding)
+    timeout_sec = float(duration_sec * 2 + 5)
+    acquired = _capture_semaphore.acquire(timeout=timeout_sec)
+    if not acquired:
+        logger.warning(f"[PCAP-RECORD] Capture lock timeout ({timeout_sec}s) for {clean_incident}. Generating synthetic capture.")
+        clean_ip = ip.strip()
         try:
-            cmd = [
-                "tcpdump",
-                "-i", "any",
-                "-s", "0",
-                "-w", str(out_file),
-                f"host {ip} or port 80 or port 443",
-                "-G", str(duration_sec),
-                "-W", "1",
-            ]
-            proc = subprocess.run(cmd, timeout=duration_sec + 2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            write_synthetic_pcap(out_file, ip, float(duration_sec))
-    else:
-        write_synthetic_pcap(out_file, ip, float(duration_sec))
+            ipaddress.ip_address(clean_ip)
+        except ValueError:
+            clean_ip = "127.0.0.1"
+        write_synthetic_pcap(out_file, clean_ip, float(duration_sec))
+        record_pcap_capture(
+            capture_id=clean_incident,
+            incident_id=clean_incident,
+            ip=clean_ip,
+            file_path=str(out_file),
+            packet_count=1,
+            size_bytes=out_file.stat().st_size if out_file.is_file() else 0,
+        )
+        return
 
-    size_bytes = out_file.stat().st_size if out_file.is_file() else 0
-    record_pcap_capture(
-        capture_id=incident_id,
-        incident_id=incident_id,
-        ip=ip,
-        file_path=str(out_file),
-        packet_count=1,
-        size_bytes=size_bytes,
-    )
-    logger.info(f"[PCAP-RECORD] Captured forensic snapshot {out_file.name} ({size_bytes} bytes)")
+    try:
+        enforce_quota()
+        # Validate IP address format to prevent tcpdump filter manipulation (CodeRabbit #13)
+        clean_ip = ip.strip()
+        try:
+            ipaddress.ip_address(clean_ip)
+            valid_ip = True
+        except ValueError:
+            valid_ip = False
+            clean_ip = "127.0.0.1"
+
+        has_tcpdump = shutil.which("tcpdump") is not None
+
+        if has_tcpdump and valid_ip:
+            try:
+                # Strictly bound to host IP only, max 500 packets, 128-byte headers (snaplen 128)
+                # Use -U for packet-buffered output so captures write immediately without losing packets (CodeRabbit #2)
+                cmd = [
+                    "tcpdump",
+                    "-U",
+                    "-i", "any",
+                    "-s", "128",
+                    "-c", "500",
+                    "-w", str(out_file),
+                    f"host {clean_ip}",
+                ]
+                proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    proc.wait(timeout=duration_sec)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+            except Exception as e:
+                logger.warning(f"[PCAP-RECORD] tcpdump execution error: {e}")
+
+        # Fall back to synthetic PCAP only if the real output file is missing or zero bytes (CodeRabbit #2)
+        if not out_file.is_file() or out_file.stat().st_size == 0:
+            write_synthetic_pcap(out_file, clean_ip, float(duration_sec))
+
+        size_bytes = out_file.stat().st_size if out_file.is_file() else 0
+        record_pcap_capture(
+            capture_id=clean_incident,
+            incident_id=clean_incident,
+            ip=clean_ip,
+            file_path=str(out_file),
+            packet_count=1,
+            size_bytes=size_bytes,
+        )
+        logger.info(f"[PCAP-RECORD] Captured forensic snapshot {out_file.name} ({size_bytes} bytes)")
+        enforce_quota()
+    finally:
+        _capture_semaphore.release()
 
 
 def trigger_capture(incident_id: str, ip: str, duration_sec: int = 5):
@@ -125,12 +180,28 @@ def trigger_capture(incident_id: str, ip: str, duration_sec: int = 5):
 
 
 def get_pcap_file(incident_id: str) -> Optional[Path]:
-    p = RAM_PCAP_DIR / f"{incident_id}.pcap"
-    if p.is_file():
-        return p
-    # Try looking for partial matches
-    matches = list(RAM_PCAP_DIR.glob(f"*{incident_id}*.pcap"))
-    if matches:
-        return matches[0]
+    """Retrieve PCAP file by exact, validated identifier (CodeRabbit #14)."""
+    if not incident_id or not re.match(r'^[A-Za-z0-9_.-]+$', incident_id):
+        return None
+
+    if incident_id == "recent":
+        files = list(RAM_PCAP_DIR.glob("*.pcap"))
+        if files:
+            files.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+            return files[0]
+        return None
+
+    # Check direct exact match in RAM directory
+    exact_file = RAM_PCAP_DIR / f"{incident_id}.pcap"
+    if exact_file.is_file():
+        return exact_file
+
+    # Check database record for incident_id mapping
+    db_rec = get_pcap_capture(incident_id)
+    if db_rec and db_rec.get("file_path"):
+        rec_path = Path(db_rec["file_path"])
+        if rec_path.is_file():
+            return rec_path
+
     return None
 
