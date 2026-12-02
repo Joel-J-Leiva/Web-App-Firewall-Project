@@ -4,7 +4,7 @@
 # Component: Isolated Origin Laptop (Ubuntu Server 24.04 LTS)
 # ==============================================================================
 # Configures the laptop to broadcast a dedicated local WPA2-PSK Wi-Fi network:
-#   1. Sets static IP (192.168.50.1/24) via Netplan
+#   1. Sets static IP (192.168.50.1/24) via systemd-networkd
 #   2. Runs hostapd for 802.11g/n 2.4 GHz WPA2-PSK broadcast
 #   3. Runs dnsmasq providing local DHCP (192.168.50.50-100) and DNS
 #   4. Enables optional NAT masquerade if wired Ethernet uplink is connected
@@ -180,30 +180,47 @@ if command -v iw >/dev/null 2>&1; then
     fi
 fi
 
-# 6. Configure Static IP via Netplan Override
-echo -e "\n${BLUE}[4/7] Applying Netplan static IP configuration (/etc/netplan/99-waf-ap.yaml)...${NC}"
-NETPLAN_FILE="/etc/netplan/99-waf-ap.yaml"
+# 6. Configure Static IP via systemd-networkd (avoids Netplan wifis access-points requirement)
+echo -e "\n${BLUE}[4/7] Configuring static IP on ${WLAN_IFACE} (/etc/systemd/network/10-waf-ap.network)...${NC}"
+LEGACY_NETPLAN_FILE="/etc/netplan/99-waf-ap.yaml"
+if [[ -f "${LEGACY_NETPLAN_FILE}" ]]; then
+    rm -f "${LEGACY_NETPLAN_FILE}"
+    netplan apply 2>/dev/null || true
+    echo -e "${YELLOW}[!] Removed legacy Netplan override (${LEGACY_NETPLAN_FILE}).${NC}"
+fi
 
-cat > "${NETPLAN_FILE}" <<EOF
-network:
-  version: 2
-  renderer: networkd
-  wifis:
-    ${WLAN_IFACE}:
-      dhcp4: false
-      dhcp6: false
-      addresses:
-        - ${BACKEND_IP}/24
+# Prevent NetworkManager from interfering with hostapd if installed/running
+if [[ -d "/etc/NetworkManager/conf.d" ]]; then
+    NM_UNMANAGED_CONF="/etc/NetworkManager/conf.d/99-waf-ap-unmanaged.conf"
+    cat > "${NM_UNMANAGED_CONF}" <<EOF
+[keyfile]
+unmanaged-devices=interface-name:${WLAN_IFACE}
+EOF
+    if systemctl is-active --quiet NetworkManager 2>/dev/null; then
+        systemctl reload NetworkManager 2>/dev/null || systemctl restart NetworkManager 2>/dev/null || true
+    fi
+fi
+
+mkdir -p /etc/systemd/network
+NETWORKD_FILE="/etc/systemd/network/10-waf-ap.network"
+cat > "${NETWORKD_FILE}" <<EOF
+[Match]
+Name=${WLAN_IFACE}
+
+[Network]
+Address=${BACKEND_IP}/24
+ConfigureWithoutCarrier=yes
+IgnoreCarrierLoss=yes
 EOF
 
-chmod 600 "${NETPLAN_FILE}"
-netplan apply
-echo -e "${GREEN}✓ Netplan applied: ${WLAN_IFACE} bound to ${BACKEND_IP}/24.${NC}"
+chmod 644 "${NETWORKD_FILE}"
+systemctl enable systemd-networkd 2>/dev/null || true
+systemctl restart systemd-networkd 2>/dev/null || true
+echo -e "${GREEN}✓ systemd-networkd configured: ${WLAN_IFACE} bound to ${BACKEND_IP}/24.${NC}"
 
-# Also configure interface address directly with iproute2 as fallback
-ip addr flush dev "${WLAN_IFACE}" 2>/dev/null || true
-ip addr add "${BACKEND_IP}/24" dev "${WLAN_IFACE}" 2>/dev/null || true
+# Ensure interface address and link state are applied immediately
 ip link set "${WLAN_IFACE}" up 2>/dev/null || true
+ip addr replace "${BACKEND_IP}/24" dev "${WLAN_IFACE}" 2>/dev/null || true
 
 # 7. Configure hostapd (WPA2-PSK 2.4GHz 802.11g/n)
 echo -e "\n${BLUE}[5/7] Configuring hostapd daemon (/etc/hostapd/hostapd.conf)...${NC}"

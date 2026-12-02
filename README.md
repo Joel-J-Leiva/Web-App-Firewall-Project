@@ -166,7 +166,7 @@ hostapd + dnsmasq                                                NetworkManager 
    - Unblock Wi-Fi radios via `rfkill unblock wifi`.
    - Auto-detect the wireless interface (e.g. `wlan0`, `wlp2s0`) and verify AP mode support.
    - Install `hostapd`, `dnsmasq`, and `iw`.
-   - Create a Netplan configuration (`/etc/netplan/99-waf-ap.yaml`) assigning static IP `192.168.50.1/24`.
+   - Configure static IP `192.168.50.1/24` via `systemd-networkd` (`/etc/systemd/network/10-waf-ap.network`) and mark the interface unmanaged by NetworkManager if present.
    - Configure `/etc/hostapd/hostapd.conf` (2.4 GHz channel 6, WPA2-PSK CCMP).
    - Configure `/etc/dnsmasq.d/waf-ap.conf` (DHCP range `192.168.50.50`–`100`).
    - Unmask and start both services.
