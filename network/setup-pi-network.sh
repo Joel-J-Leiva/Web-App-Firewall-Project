@@ -148,7 +148,7 @@ nmcli connection add type ethernet \
     ifname "${ETH_IFACE}" \
     ipv4.addresses "10.0.0.1/24" \
     ipv4.method manual \
-    ipv6.method ignored \
+    ipv6.method disabled \
     connection.autoconnect yes \
     connection.autoconnect-priority 100
 
@@ -183,7 +183,7 @@ nmcli connection modify "${AP_SSID}" \
     wifi-sec.psk "${AP_PASSWORD}" \
     ipv4.method shared \
     ipv4.addresses "${WAF_IP}/24" \
-    ipv6.method ignored \
+    ipv6.method disabled \
     connection.autoconnect yes \
     connection.autoconnect-priority 100
 
