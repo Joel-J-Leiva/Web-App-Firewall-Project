@@ -110,10 +110,13 @@ chmod 775 "${LOGS_DIR}"
 touch "${LOGS_DIR}/audit.log" "${LOGS_DIR}/honeypot.log" "${LOGS_DIR}/soc_telemetry.db"
 chmod 664 "${LOGS_DIR}/audit.log" "${LOGS_DIR}/honeypot.log" "${LOGS_DIR}/soc_telemetry.db"
 
-# 7. Build & Launch Containers
+# 7. Build & Launch Containers (with offline cached-image fallback)
 echo -e "\n${BLUE}[6/6] Building and launching WAF, Honeypot & SOC Console stack...${NC}"
 cd "${SCRIPT_DIR}"
-${COMPOSE_CMD} up -d --build --force-recreate
+if ! ${COMPOSE_CMD} up -d --build --force-recreate; then
+    echo -e "${YELLOW}[!] Registry/build step failed (expected in air-gapped/offline mode). Launching from cached local images...${NC}"
+    ${COMPOSE_CMD} up -d --no-build --force-recreate
+fi
 
 echo -e "\n${CYAN}Verifying active containers...${NC}"
 sleep 4
