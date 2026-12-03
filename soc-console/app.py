@@ -62,7 +62,7 @@ def sanitize_log_val(val: Any, max_len: int = 128) -> str:
 
 app = FastAPI(title="Local SOC, UBA & Deception Console", version="4.0.0")
 
-_raw_waf_ip = os.getenv("WAF_IP", "192.168.50.10")
+_raw_waf_ip = os.getenv("WAF_IP", "192.168.50.1")
 _raw_soc_port = os.getenv("SOC_PORT", "8443")
 
 ALLOWED_ORIGINS = [
@@ -133,7 +133,7 @@ CANARY_QUEUE = resolve_path([
 ])
 
 # Cryptographic and threshold parameters
-WAF_IP = os.getenv("WAF_IP", "192.168.50.10")
+WAF_IP = os.getenv("WAF_IP", "192.168.50.1")
 SOC_PORT = int(os.getenv("SOC_PORT", "8443"))
 POW_DIFFICULTY_ZEROS = int(os.getenv("POW_DIFFICULTY_ZEROS", "4"))
 UBA_POW_THRESHOLD = float(os.getenv("UBA_POW_THRESHOLD", "45"))

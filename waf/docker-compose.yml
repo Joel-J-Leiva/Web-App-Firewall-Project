@@ -1,15 +1,15 @@
-version: "3.8"
-
 services:
   perimeter-waf:
     image: owasp/modsecurity-crs:nginx-alpine
     container_name: perimeter-waf
     restart: unless-stopped
+    env_file:
+      - ../.env
     ports:
       - "80:8080"
       - "443:8443"
     environment:
-      - BACKEND=http://${BACKEND_IP:-192.168.50.1}:${BACKEND_PORT:-3000}
+      - BACKEND=http://${BACKEND_IP:-10.0.0.2}:${BACKEND_PORT:-3000}
       - PORT=8080
       - SSL_PORT=8443
       - NGINX_ALWAYS_TLS_REDIRECT=on
@@ -48,6 +48,8 @@ services:
       dockerfile: Dockerfile
     container_name: deception-honeypot
     restart: unless-stopped
+    env_file:
+      - ../.env
     volumes:
       - ./logs:/app/logs:rw
     mem_limit: 64m
@@ -60,6 +62,8 @@ services:
       dockerfile: Dockerfile
     container_name: soc-console
     restart: unless-stopped
+    env_file:
+      - ../.env
     ports:
       - "${SOC_PORT:-8443}:8000"
     pid: "host"
@@ -68,7 +72,7 @@ services:
       - NET_RAW
       - SYS_ADMIN
     environment:
-      - WAF_IP=${WAF_IP:-192.168.50.10}
+      - WAF_IP=${WAF_IP:-192.168.50.1}
       - SOC_PORT=${SOC_PORT:-8443}
       - PARANOIA_LEVEL=${PARANOIA_LEVEL:-2}
       - UBA_POW_THRESHOLD=${UBA_POW_THRESHOLD:-45}

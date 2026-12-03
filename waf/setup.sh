@@ -63,6 +63,10 @@ if [[ ! -f "${ENV_FILE}" ]]; then
 fi
 echo -e "${GREEN}✓ Configuration file active:${NC} ${ENV_FILE}"
 
+# Ensure waf/.env relative symlink exists for direct docker compose execution
+(cd "${SCRIPT_DIR}" && ln -sf ../.env .env)
+echo -e "${GREEN}✓ Linked waf/.env -> ../.env${NC}"
+
 # 3. Initialize Rule Files
 echo -e "\n${BLUE}[3/6] Initializing dynamic threat feed and canary rule files...${NC}"
 RULES_DIR="${SCRIPT_DIR}/rules"
@@ -71,16 +75,12 @@ touch "${RULES_DIR}/threat-intel-ips.txt" "${RULES_DIR}/pow-challenge-ips.txt" "
 chmod 664 "${RULES_DIR}/threat-intel-ips.txt" "${RULES_DIR}/pow-challenge-ips.txt" "${RULES_DIR}/canary-tokens.txt"
 echo -e "${GREEN}✓ Threat rules files active:${NC} ${RULES_DIR}"
 
-# 4. Check and Generate Local PKI & mTLS Certificates
-echo -e "\n${BLUE}[4/6] Verifying local PKI & mTLS certificates...${NC}"
+# 4. Generate/Align Local PKI & mTLS Certificates with current WAF_IP
+echo -e "\n${BLUE}[4/6] Synchronizing local PKI & mTLS certificates with WAF_IP...${NC}"
 CERTS_DIR="${SCRIPT_DIR}/certs"
-if [[ ! -f "${CERTS_DIR}/server.crt" ]] || [[ ! -f "${CERTS_DIR}/soc-analyst-client.p12" ]]; then
-    echo -e "${YELLOW}[!] PKI certificates missing. Invoking generate-pki.sh...${NC}"
-    chmod +x "${REPO_ROOT}/scripts/generate-pki.sh"
-    "${REPO_ROOT}/scripts/generate-pki.sh"
-else
-    echo -e "${GREEN}✓ PKI certificates verified:${NC} ${CERTS_DIR}/server.crt"
-fi
+chmod +x "${REPO_ROOT}/scripts/generate-pki.sh"
+"${REPO_ROOT}/scripts/generate-pki.sh"
+echo -e "${GREEN}✓ PKI certificates synchronized:${NC} ${CERTS_DIR}/server.crt"
 
 # Export environment variables for Compose execution
 set -a
@@ -95,7 +95,9 @@ if command -v nft >/dev/null 2>&1; then
     sudo nft add table inet waf_defense 2>/dev/null || true
     sudo nft 'add chain inet waf_defense prerouting { type filter hook prerouting priority -150; policy accept; }' 2>/dev/null || true
     sudo nft 'add set inet waf_defense blackhole_ipv4 { type ipv4_addr; flags dynamic, timeout; }' 2>/dev/null || true
-    sudo nft 'add rule inet waf_defense prerouting ip saddr @blackhole_ipv4 drop' 2>/dev/null || true
+    if ! sudo nft list chain inet waf_defense prerouting 2>/dev/null | grep -q "blackhole_ipv4"; then
+        sudo nft 'add rule inet waf_defense prerouting ip saddr @blackhole_ipv4 drop' 2>/dev/null || true
+    fi
     echo -e "${GREEN}✓ Kernel nftables prerouting drop hook active (priority -150).${NC}"
 else
     echo -e "${YELLOW}[!] 'nft' utility not found on host. Tier-3 kernel drop will execute in container simulation mode.${NC}"
@@ -111,7 +113,7 @@ chmod 664 "${LOGS_DIR}/audit.log" "${LOGS_DIR}/honeypot.log" "${LOGS_DIR}/soc_te
 # 7. Build & Launch Containers
 echo -e "\n${BLUE}[6/6] Building and launching WAF, Honeypot & SOC Console stack...${NC}"
 cd "${SCRIPT_DIR}"
-${COMPOSE_CMD} up -d --build
+${COMPOSE_CMD} up -d --build --force-recreate
 
 echo -e "\n${CYAN}Verifying active containers...${NC}"
 sleep 4
@@ -139,6 +141,6 @@ if [[ ${#FAILED_SERVICES[@]} -gt 0 ]]; then
 fi
 
 echo -e "\n${GREEN}${BOLD}✓ Perimeter Gateway deployment successful!${NC}"
-echo -e "  - HTTPS WAF Gateway:     ${BOLD}https://${WAF_IP:-192.168.50.10}:${SSL_PORT:-443}/${NC}"
-echo -e "  - Local SOC Dashboard:   ${BOLD}http://${WAF_IP:-192.168.50.10}:${SOC_PORT:-8443}/${NC}"
-echo -e "  - Proof-of-Work Gate:    ${BOLD}http://${WAF_IP:-192.168.50.10}/__waf_challenge${NC}"
+echo -e "  - HTTPS WAF Gateway:     ${BOLD}https://${WAF_IP:-192.168.50.1}:${SSL_PORT:-443}/${NC}"
+echo -e "  - Local SOC Dashboard:   ${BOLD}http://${WAF_IP:-192.168.50.1}:${SOC_PORT:-8443}/${NC}"
+echo -e "  - Proof-of-Work Gate:    ${BOLD}http://${WAF_IP:-192.168.50.1}/__waf_challenge${NC}"

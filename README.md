@@ -10,11 +10,11 @@ Every web asset, charting engine, font, and Proof-of-Work interstitial puzzle is
 
 - [1. Physical Architecture & Network Topology](#1-physical-architecture--network-topology)
 - [2. Complete Repository Tree](#2-complete-repository-tree)
-- [3. Portable Wireless Classroom Network (Zero-Router Hotspot)](#3-portable-wireless-classroom-network-zero-router-hotspot)
+- [3. Hybrid Wired Backhaul & Pi 5 Hotspot Network](#3-hybrid-wired-backhaul--pi-5-hotspot-network)
   - [Overview & Architecture](#overview--architecture)
-  - [Host B: Laptop Access Point Setup (Ubuntu Server 24.04 LTS)](#host-b-laptop-access-point-setup-ubuntu-server-2404-lts)
-  - [Host A: Raspberry Pi Client Connection (Raspberry Pi OS Lite 64-bit)](#host-a-raspberry-pi-client-connection-raspberry-pi-os-lite-64-bit)
-  - [Wireless Link Verification & Troubleshooting](#wireless-link-verification--troubleshooting)
+  - [Host B: Backend Laptop Wired Ethernet Setup (Ubuntu Server 24.04 LTS)](#host-b-backend-laptop-wired-ethernet-setup-ubuntu-server-2404-lts)
+  - [Host A: Raspberry Pi 5 Wired + Hotspot Setup (Raspberry Pi OS Lite 64-bit)](#host-a-raspberry-pi-5-wired--hotspot-setup-raspberry-pi-os-lite-64-bit)
+  - [Network Link Verification & Troubleshooting](#network-link-verification--troubleshooting)
 - [4. Multi-Layer Defense Architecture](#4-multi-layer-defense-architecture)
   - [Local PKI & Zero-Trust mTLS (`generate-pki.sh`)](#local-pki--zero-trust-mtls-generate-pkish)
   - [OWASP ModSecurity Core Rule Set (PL2) & Outbound DLP](#owasp-modsecurity-core-rule-set-pl2--outbound-dlp)
@@ -40,46 +40,46 @@ Every web asset, charting engine, font, and Proof-of-Work interstitial puzzle is
 ## 1. Physical Architecture & Network Topology
 
 ```text
-                                +---------------------------------------------------------+
-                                |      Dedicated Wireless Hotspot (WAF-Lab-Net)           |
-                                |                    192.168.50.0/24                      |
-                                +---------------------------------------------------------+
-                                           |                                  |
-                                           |                                  |
-                        [1] HTTPS Traffic  |                                  | [Direct Bypass Attempt]
-                            Port 443 / TLS |                                  | http://192.168.50.1:3000
-                                           |                                  |
-                                           v                                  v
+                         +---------------------------------------------------------+
+                         |    Client Wi-Fi Hotspot (WAF-Lab-Net on Pi 5 wlan0)     |
+                         |                    192.168.50.0/24                      |
+                         +---------------------------------------------------------+
+                                                      |
+                                                      | [1] Client HTTPS / SOC Traffic
+                                                      |     https://192.168.50.1 (:443)
+                                                      |     http://192.168.50.1:8443
+                                                      v
          +-----------------------------------------------------+   +--------------------------------------+
          |     Perimeter Gateway & SOC Console (Host A)        |   |     Isolated Origin Server (Host B)  |
-         |           Raspberry Pi - ARM64 / Linux              |   |      Older x86_64 Laptop - AMD64     |
-         |                 IP: 192.168.50.10                   |   |           IP: 192.168.50.1           |
+         |         Raspberry Pi 5 - ARM64 / Linux              |   |      Older x86_64 Laptop - AMD64     |
+         |     Wi-Fi AP: 192.168.50.1 | Wired: 10.0.0.1        |   |         Wired IP: 10.0.0.2           |
          +-----------------------------------------------------+   +--------------------------------------+
-         | • Wireless Client: wlan0 (nmcli manual static IP)   |   | • Wi-Fi Hotspot: hostapd (WPA2-PSK)  |
-         | • Kernel Offload: nftables blackhole set            |   | • DHCP/DNS: dnsmasq (192.168.50.1)  |
-         |   (prerouting hook, priority -150)                  |   |                                      |
-         | • TLS 1.3 Termination (Port 443; Port 80 -> 443)    |   | • Host Firewall (UFW Policy):        |
-         | • ModSecurity v3 Engine (Paranoia Level: PL2)       |   |   - Incoming Default: DENY           |
-         | • Zero-Trust mTLS on /administration (Rule 20002)   |   |   - Port 22/tcp: ALLOW (Admin SSH)   |
-         | • Dynamic Threat Intel IP Blocklist (Rule 20001)    |   |   - Port 67/udp, 53/udp: ALLOW (AP)  |
-         | • Dynamic Honey-Token Canary Tripwire (Rule 20006)  |   |   - Port 3000/tcp: ALLOW ONLY FROM   |
-         | • Tier-1 Adaptive PoW Challenge Gate (Rule 30010)   |   |     192.168.50.10 (WAF IP)           |
-         | • Injects: X-WAF-Origin-Secret header token         |   |     ALL OTHER PACKETS DROPPED!       |
-         |                                                     |   |                                      |
-         | • Deception Trap Routes (/.env, /wp-admin, etc.):   |   | • Docker Ingress (Port 3000):        |
-         |   - Trapped by Deception Honeypot (:9090)           |   |   - Origin-Guard Nginx Proxy         |
-         |   - 1.5s Tarpit Delay + Dynamic Canary Minting      |   |   - Validates X-WAF-Origin-Secret    |
-         |                                                     |   |     (Missing/Wrong Token -> 403)     |
-         | • Local SOC & UBA Console (Port 8443):              |   |                                      |
-         |   - 100% Self-Hosted (Zero External CDN Links)      |   | • Docker Internal Network:           |
-         |   - Sliding-Window Cadence Jitter & IDOR Engine     |   |   - origin_isolated (internal: true) |
-         |   - Bounded 5s RAM PCAP Recorder (tmpfs 32M)        |   |   - OWASP Juice Shop Container       |
-         |   - MITRE ATT&CK Framework Live Mapping             |   |   - Memory Capped at 1024MB          |
+         | • Wi-Fi AP: wlan0 (nmcli shared AP, 192.168.50.1)   |   | • Direct Wired Backhaul (Netplan):   |
+         | • Wired Backhaul: eth0 (nmcli static, 10.0.0.1/24)  |   |   - Static IP 10.0.0.2/24 (dhcp4: no)|
+         | • Kernel Offload: nftables blackhole set            |   |                                      |
+         |   (prerouting hook, priority -150)                  |   | • Host Firewall (UFW Policy):        |
+         | • TLS 1.3 Termination (Port 443; Port 80 -> 443)    |   |   - Incoming Default: DENY           |
+         | • ModSecurity v3 Engine (Paranoia Level: PL2)       |   |   - Port 22/tcp: ALLOW (Admin SSH)   |
+         | • Zero-Trust mTLS on /administration (Rule 20002)   |   |   - Port 3000/tcp: ALLOW ONLY FROM   |
+         | • Dynamic Threat Intel IP Blocklist (Rule 20001)    |   |     10.0.0.1 (Pi Wired Backhaul)     |
+         | • Dynamic Honey-Token Canary Tripwire (Rule 20006)  |   |     ALL OTHER PACKETS DROPPED!       |
+         | • Tier-1 Adaptive PoW Challenge Gate (Rule 30010)   |   |                                      |
+         | • Injects: X-WAF-Origin-Secret header token         |   | • Docker Ingress (Port 3000):        |
+         |                                                     |   |   - Origin-Guard Nginx Proxy         |
+         | • Deception Trap Routes (/.env, /wp-admin, etc.):   |   |   - Validates X-WAF-Origin-Secret    |
+         |   - Trapped by Deception Honeypot (:9090)           |   |     (Missing/Wrong Token -> 403)     |
+         |   - 1.5s Tarpit Delay + Dynamic Canary Minting      |   |                                      |
+         |                                                     |   | • Docker Internal Network:           |
+         | • Local SOC & UBA Console (Port 8443):              |   |   - origin_isolated (internal: true) |
+         |   - 100% Self-Hosted (Zero External CDN Links)      |   |   - OWASP Juice Shop Container       |
+         |   - Sliding-Window Cadence Jitter & IDOR Engine     |   |   - Memory Capped at 1024MB          |
+         |   - Bounded 5s RAM PCAP Recorder (tmpfs 32M)        |   |                                      |
+         |   - MITRE ATT&CK Framework Live Mapping             |   |                                      |
          +-----------------------------------------------------+   +--------------------------------------+
-                                           |                                  ^
-                                           | [2] Filtered Upstream Traffic    |
-                                           |     with Cryptographic Token     |
-                                           +----------------------------------+
+                                   |                                                  ^
+                                   |    [2] Direct Ethernet Backhaul (10.0.0.0/24)    |
+                                   |        Filtered Upstream + Cryptographic Token   |
+                                   +--------------------------------------------------+
 ```
 
 ---
@@ -92,8 +92,8 @@ Every web asset, charting engine, font, and Proof-of-Work interstitial puzzle is
 ├── .gitignore                                        # Excludes secrets, certificates, logs, and reports
 ├── README.md                                         # Comprehensive architecture & operational runbook
 ├── network/
-│   ├── setup-laptop-ap.sh                            # Ubuntu 24.04 LTS Hotspot installer (hostapd + dnsmasq)
-│   └── connect-pi-wifi.sh                            # Raspberry Pi OS NetworkManager static Wi-Fi client script
+│   ├── setup-backend-wired.sh                        # Ubuntu 24.04 LTS wired Ethernet backhaul setup (10.0.0.2/24)
+│   └── setup-pi-network.sh                           # Raspberry Pi 5 wired backhaul + WAF-Lab-Net AP setup
 ├── scripts/
 │   ├── generate-pki.sh                               # Local Root CA, server TLS, and client mTLS .p12 generator
 │   └── purple-team-suite.py                          # 20-scenario automated attack and UBA evaluation suite
@@ -133,77 +133,71 @@ Every web asset, charting engine, font, and Proof-of-Work interstitial puzzle is
 
 ---
 
-## 3. Portable Wireless Classroom Network (Zero-Router Hotspot)
+## 3. Hybrid Wired Backhaul & Pi 5 Hotspot Network
 
 ### Overview & Architecture
-To eliminate dependencies on institutional campus Wi-Fi, external home routers, Ethernet switches, or restrictive captive portals, this repository includes an ad-hoc local Wi-Fi Hotspot framework:
-- **Host B (Laptop):** Broadcasts a local WPA2-PSK access point (`WAF-Lab-Net`) using `hostapd` and provides DHCP/DNS services on subnet `192.168.50.0/24` using `dnsmasq`.
-- **Host A (Raspberry Pi):** Associates with the hotspot and assigns a deterministic static IP (`192.168.50.10/24`) using NetworkManager (`nmcli`), ensuring consistent addressing without IP conflicts.
-- **Optional Internet Bridging:** If the laptop is plugged into a wired Ethernet uplink (`eth0` / `enp*`), the setup script enables IPv4 forwarding and NAT masquerade so the Pi can fetch updates while maintaining 100% offline isolation when unplugged.
+To provide reliable high-throughput WAF-to-origin inspection while eliminating dependencies on campus Wi-Fi, external routers, or captive portals, this repository uses a hybrid wired + wireless lab topology:
+- **Direct Ethernet Backhaul (`10.0.0.0/24`):** An Ethernet patch cable directly connects the Raspberry Pi 5 (`10.0.0.1`) to the older Ubuntu Server backend laptop (`10.0.0.2`).
+- **Raspberry Pi 5 Wi-Fi Hotspot (`192.168.50.0/24`):** The Raspberry Pi 5 broadcasts a WPA2-PSK access point (`WAF-Lab-Net` on `wlan0` via NetworkManager `ipv4.method shared`, IP `192.168.50.1/24`) for the presentation and purple-team testing laptop.
 
 ```text
-[Host B: Laptop AP]                                              [Host A: Raspberry Pi Gateway]
-Static: 192.168.50.1  <===== WPA2-PSK 802.11g/n ("WAF-Lab-Net") =====>  Static: 192.168.50.10
-hostapd + dnsmasq                                                NetworkManager (nmcli)
+[Testing Laptop]  <== Wi-Fi "WAF-Lab-Net" (192.168.50.x) ==>  [Host A: Raspberry Pi 5]  <== Ethernet (10.0.0.0/24) ==>  [Host B: Backend Laptop]
+(Client / Attacker)                                           wlan0: 192.168.50.1                                       eth/enp*: 10.0.0.2
+                                                              eth0:  10.0.0.1
 ```
 
 ---
 
-### Host B: Laptop Access Point Setup (Ubuntu Server 24.04 LTS)
+### Host B: Backend Laptop Wired Ethernet Setup (Ubuntu Server 24.04 LTS)
 
-1. Ensure your `.env` contains the desired wireless credentials:
+1. Connect an Ethernet cable between the older Ubuntu Server laptop and the Raspberry Pi 5.
+2. Execute the idempotent wired backhaul migration/setup script as root:
    ```bash
-   AP_SSID=WAF-Lab-Net
-   AP_PASSWORD=waflab2026
-   BACKEND_IP=192.168.50.1
-   ```
-2. Execute the automated hotspot installer as root:
-   ```bash
-   chmod +x network/setup-laptop-ap.sh
-   sudo ./network/setup-laptop-ap.sh
+   chmod +x network/setup-backend-wired.sh
+   sudo ./network/setup-backend-wired.sh
    ```
    *The script will:*
-   - Unblock Wi-Fi radios via `rfkill unblock wifi`.
-   - Auto-detect the wireless interface (e.g. `wlan0`, `wlp2s0`) and verify AP mode support.
-   - Install `hostapd`, `dnsmasq`, and `iw`.
-   - Configure static IP `192.168.50.1/24` via `systemd-networkd` (`/etc/systemd/network/10-waf-ap.network`) and mark the interface unmanaged by NetworkManager if present.
-   - Configure `/etc/hostapd/hostapd.conf` (2.4 GHz channel 6, WPA2-PSK CCMP).
-   - Configure `/etc/dnsmasq.d/waf-ap.conf` (DHCP range `192.168.50.50`–`100`).
-   - Unmask and start both services.
+   - Stop and disable any legacy `hostapd` / `dnsmasq` services and remove `/etc/netplan/99-waf-ap.yaml`.
+   - Auto-detect the wired Ethernet interface (e.g. `eth0`, `enp3s0`; override with `--iface`).
+   - Write `/etc/netplan/99-waf-wired.yaml` assigning static IP `10.0.0.2/24` (`dhcp4: no`) and run `netplan apply`.
+   - Update `WAF_IP=192.168.50.1` and `BACKEND_IP=10.0.0.2` in `.env` while preserving existing secrets.
 
 ---
 
-### Host A: Raspberry Pi Client Connection (Raspberry Pi OS Lite 64-bit)
+### Host A: Raspberry Pi 5 Wired + Hotspot Setup (Raspberry Pi OS Lite 64-bit)
 
-1. On the Raspberry Pi, run the automated Wi-Fi client script:
+1. Ensure `.env` contains your desired wireless hotspot credentials (defaults: `AP_SSID=WAF-Lab-Net`, `AP_PASSWORD=waflab2026`).
+2. Run the unified Raspberry Pi network setup script as root:
    ```bash
-   chmod +x network/connect-pi-wifi.sh
-   sudo ./network/connect-pi-wifi.sh
+   chmod +x network/setup-pi-network.sh
+   sudo ./network/setup-pi-network.sh
    ```
    *The script will:*
-   - Delete any conflicting connection profiles for `WAF-Lab-Net`.
-   - Connect `wlan0` to the hotspot using `nmcli`.
-   - Assign deterministic static IP `192.168.50.10/24` with gateway `192.168.50.1`.
-   - Ping `192.168.50.1` three times to verify connectivity.
-   - Remind you to generate PKI certificates matching `192.168.50.10`.
+   - Create and activate the `waf-wired` NetworkManager Ethernet profile on `eth0` (`10.0.0.1/24`).
+   - Unblock Wi-Fi (`rfkill unblock wifi`) and create a NetworkManager WPA2-PSK AP profile (`WAF-Lab-Net`) on `wlan0` with `802-11-wireless.powersave 2` (disables Wi-Fi sleep) and `ipv4.method shared` at `192.168.50.1/24`.
+   - Update `WAF_IP=192.168.50.1` and `BACKEND_IP=10.0.0.2` in `.env` while preserving existing secrets.
+   - Ping `10.0.0.2` three times to verify the wired Ethernet backhaul.
 
 ---
 
-### Wireless Link Verification & Troubleshooting
+### Network Link Verification & Troubleshooting
 
-- **Check Connected Stations (on Laptop):**
+- **Verify Active Connections & IPs (on Raspberry Pi 5):**
   ```bash
-  iw dev $(iw dev | awk '$1=="Interface"{print $2; exit}') station dump
-  ```
-- **Inspect Hotspot Service Logs (on Laptop):**
-  ```bash
-  sudo systemctl status hostapd dnsmasq
-  sudo journalctl -u hostapd -n 50 --no-pager
-  ```
-- **Verify IP on Raspberry Pi:**
-  ```bash
+  nmcli connection show --active
+  ip -4 addr show eth0
   ip -4 addr show wlan0
-  ping -c 3 192.168.50.1
+  ping -c 3 10.0.0.2
+  ```
+- **Check Connected Wi-Fi Clients (on Raspberry Pi 5):**
+  ```bash
+  iw dev wlan0 station dump
+  ```
+- **Verify Wired Backhaul & Firewall (on Backend Laptop):**
+  ```bash
+  ip -4 addr show
+  ping -c 3 10.0.0.1
+  sudo ufw status numbered
   ```
 
 ---
@@ -212,7 +206,7 @@ hostapd + dnsmasq                                                NetworkManager 
 
 ### Local PKI & Zero-Trust mTLS (`generate-pki.sh`)
 - Generates a local, self-signed 4096-bit RSA Root Certificate Authority (`waf/certs/rootCA.crt`).
-- Issues a 2048-bit Server TLS certificate with Subject Alternative Names (SANs) for `localhost`, `waf.local`, `127.0.0.1`, and physical `WAF_IP` (`192.168.50.10`).
+- Issues a 2048-bit Server TLS certificate with Subject Alternative Names (SANs) for `localhost`, `waf.local`, `127.0.0.1`, and physical `WAF_IP` (`192.168.50.1`).
 - Issues a Client mTLS Certificate and exports an analyst bundle (`waf/certs/soc-analyst-client.p12`) protected with password `MTLS_CLIENT_PASSWORD` (`wafclass`).
 - Mints 64-character random hex tokens for `ORIGIN_SHARED_SECRET` and `COOKIE_HMAC_SECRET`.
 
@@ -254,14 +248,14 @@ Tails `/var/log/nginx/uba_access.log` in real time, computing composite risk sco
 ### Cryptographic Origin-Lock Token & Host Anti-Bypass (`backend/`)
 - Every legitimate request through the WAF injects `X-WAF-Origin-Secret: ${ORIGIN_SHARED_SECRET}`.
 - Host B's Nginx Origin-Guard rejects any packet lacking this exact token (`return 403`).
-- Host B's UFW firewall allows port `${BACKEND_PORT}/tcp` **exclusively** from `${WAF_IP}` (`192.168.50.10`).
+- Host B's UFW firewall allows port `${BACKEND_PORT}/tcp` **exclusively** from the Raspberry Pi's Ethernet interface (`10.0.0.1`).
 
 ---
 
 ## 5. Step-by-Step Deployment Runbook
 
 ### Phase 1: Local PKI & Cryptographic Token Generation
-From the repository root on your admin workstation or Raspberry Pi:
+From the repository root on your Raspberry Pi 5 (and ensure `ORIGIN_SHARED_SECRET` matches in `.env` on the backend laptop):
 ```bash
 cp .env.example .env
 chmod +x scripts/generate-pki.sh
@@ -269,39 +263,39 @@ chmod +x scripts/generate-pki.sh
 ```
 *Creates `waf/certs/rootCA.crt`, `server.crt`, `server.key`, and `soc-analyst-client.p12` (password: `wafclass`), and populates `ORIGIN_SHARED_SECRET` and `COOKIE_HMAC_SECRET` in `.env`.*
 
-### Phase 2: Deploy & Harden Origin Target Laptop
-On Host B (Older x86_64 Laptop - `192.168.50.1`):
+### Phase 2: Deploy & Harden Origin Target Laptop (Wired Backhaul)
+On Host B (Older x86_64 Laptop - `10.0.0.2`):
 ```bash
-# 1. Establish Hotspot
-chmod +x network/setup-laptop-ap.sh
-sudo ./network/setup-laptop-ap.sh
+# 1. Configure Direct Wired Ethernet (10.0.0.2/24) & Disable Legacy Hotspot
+chmod +x network/setup-backend-wired.sh
+sudo ./network/setup-backend-wired.sh
 
-# 2. Deploy Juice Shop & Origin Guard
+# 2. Deploy Juice Shop & Origin Guard (ensure ../.env shares ORIGIN_SHARED_SECRET with Pi)
 cd backend
-docker compose --env-file ../.env up -d
+docker compose up -d --force-recreate
 
-# 3. Harden Host Firewall (Anti-Bypass + Hotspot DHCP/DNS)
+# 3. Harden Host Firewall (Allow 3000/tcp exclusively from 10.0.0.1)
 chmod +x harden-firewall.sh
 sudo ./harden-firewall.sh
 ```
 
-### Phase 3: Deploy Raspberry Pi Perimeter Gateway, Honeypot & SOC
-On Host A (Raspberry Pi - `192.168.50.10`):
+### Phase 3: Deploy Raspberry Pi 5 Perimeter Gateway, Hotspot, Honeypot & SOC
+On Host A (Raspberry Pi 5 - Wired `10.0.0.1` / Wi-Fi AP `192.168.50.1`):
 ```bash
-# 1. Connect to Laptop Hotspot
-chmod +x network/connect-pi-wifi.sh
-sudo ./network/connect-pi-wifi.sh
+# 1. Configure Wired Backhaul (10.0.0.1/24) & Broadcast WAF-Lab-Net AP (192.168.50.1/24)
+chmod +x network/setup-pi-network.sh
+sudo ./network/setup-pi-network.sh
 
-# 2. Launch WAF, Honeypot & SOC Console Stack
+# 2. Align PKI, Symlink .env, Initialize nftables & Launch WAF Stack
 cd waf
 chmod +x setup.sh
 ./setup.sh
 ```
-- HTTPS WAF Gateway: `https://192.168.50.10/`
-- Real-Time SOC Console: `http://192.168.50.10:8443/`
+- HTTPS WAF Gateway: `https://192.168.50.1/`
+- Real-Time SOC Console: `http://192.168.50.1:8443/`
 
 ### Phase 4: Run Automated 20-Scenario Purple-Team Suite
-From your testing laptop or workstation connected to `WAF-Lab-Net`:
+Connect your testing/presentation laptop to the `WAF-Lab-Net` Wi-Fi hotspot (`waflab2026`), then run:
 ```bash
 python3 scripts/purple-team-suite.py
 ```
@@ -333,7 +327,7 @@ To access protected zero-trust routes (`/administration`) in a web browser witho
 2. Select the **Your certificates** tab.
 3. Click **Import** and select `waf/certs/soc-analyst-client.p12`.
 4. Enter the export password: `wafclass`.
-5. Browse to `https://192.168.50.10/administration` and select the client certificate when prompted.
+5. Browse to `https://192.168.50.1/administration` and select the client certificate when prompted.
 
 ### Mozilla Firefox
 1. Navigate to `about:preferences#privacy`.
@@ -352,11 +346,11 @@ To access protected zero-trust routes (`/administration`) in a web browser witho
 
 | Time | Action | What to Explain to the Audience |
 | :---: | :--- | :--- |
-| **0:00 - 1:00** | Open Dashboard (`http://192.168.50.10:8443`) | Point out the air-gapped local design, native Canvas chart, Raspberry Pi hardware bar (< 650MB RAM), and live SSE stream. |
+| **0:00 - 1:00** | Open Dashboard (`http://192.168.50.1:8443`) | Point out the air-gapped local design, native Canvas chart, Raspberry Pi hardware bar (< 650MB RAM), and live SSE stream. |
 | **1:00 - 2:00** | Click **💥 SQL Injection** in Attack Launcher | Show immediate HTTP 403 block on the WAF. The event stream logs CRS Rule 942100, Shannon entropy, and MITRE `T1190`. |
 | **2:00 - 3:00** | Click **🍯 Honeypot Canary Theft & Tripwire** | Show honeypot trapping `/.env` with 1.5s tarpit, minting `AKIA_CANARY_*`. The attacker replays it against `/rest/user/whoami`, triggering Rule 20006 Canary Tripwire and immediate Tier-3 Kernel Drop! |
-| **3:00 - 4:00** | Click **🔍 Sequential IDOR Scan** | Show UBA detecting 6 sequential IDs, assigning score 45, and issuing Tier-1 PoW challenge. Navigate to `https://192.168.50.10/api/Users/1` in a private tab to show the browser solving the SHA-256 puzzle locally! |
-| **4:00 - 5:00** | Test Direct Bypass (`curl http://192.168.50.1:3000/`) | Show that direct-to-origin requests are rejected by Nginx Origin-Guard (`X-WAF-Origin-Secret` check) and dropped by UFW firewall rules. Show download of 5s forensic RAM PCAP. |
+| **3:00 - 4:00** | Click **🔍 Sequential IDOR Scan** | Show UBA detecting 6 sequential IDs, assigning score 45, and issuing Tier-1 PoW challenge. Navigate to `https://192.168.50.1/api/Users/1` in a private tab to show the browser solving the SHA-256 puzzle locally! |
+| **4:00 - 5:00** | Test Direct Bypass (`curl http://10.0.0.2:3000/`) | Show that direct-to-origin requests are rejected by Nginx Origin-Guard (`X-WAF-Origin-Secret` check) and dropped by UFW firewall rules. Show download of 5s forensic RAM PCAP. |
 
 ---
 
@@ -377,7 +371,7 @@ To access protected zero-trust routes (`/administration`) in a web browser witho
 | `MTLS-01` | Zero-Trust | `GET /administration` (No Cert) | `HTTP 403` | Custom Rule 20002 (mTLS Enforcement) |
 | `MTLS-02` | Zero-Trust | `GET /administration` (With Client Cert) | `HTTP 200/401` | Mutual TLS Client Verification Passed |
 | `RATE-01` | Rate Limit | `POST /rest/user/login` (Burst > 5) | `HTTP 429` | Custom Rule 20003 (Stateful Login Throttling) |
-| `BYPASS-01`| Anti-Bypass| `GET http://192.168.50.1:3000/` (Direct) | `HTTP 403 / DROP` | UFW Firewall + Origin-Guard Secret Check |
+| `BYPASS-01`| Anti-Bypass| `GET http://10.0.0.2:3000/` (Direct) | `HTTP 403 / DROP` | UFW Firewall + Origin-Guard Secret Check |
 | `TLS-01` | Forensics | `GET /` (Desktop UA via Python SSL) | TLS Mismatch | UBA TLS Fingerprint Mismatch (`+30` Risk) |
 | `CANARY-01`| Deception | Honeypot Token Replay on `/rest/user/whoami`| `HTTP 403` | Rule 20006 Canary Tripwire & Tier-3 Drop |
 | `UBA-05` | Behavioral | 10 requests @ 110ms spacing | Jitter < 35ms | UBA Robotic Cadence Detection (`+35` Risk) |

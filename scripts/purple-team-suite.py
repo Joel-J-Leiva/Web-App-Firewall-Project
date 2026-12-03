@@ -73,8 +73,8 @@ def load_env_config() -> Dict[str, str]:
 
     candidates = [repo_root / ".env", script_dir / ".env", repo_root / ".env.example"]
     config: Dict[str, str] = {
-        "WAF_IP": "192.168.50.10",
-        "BACKEND_IP": "192.168.50.1",
+        "WAF_IP": "192.168.50.1",
+        "BACKEND_IP": "10.0.0.2",
         "BACKEND_PORT": "3000",
         "SOC_PORT": "8443",
         "PARANOIA_LEVEL": "2",
@@ -380,8 +380,8 @@ def generate_forensic_markdown_report(results: List[ScenarioResult], config: Dic
         f"**Total Scenarios Evaluated:** {total_count}  ",
         f"**Scenarios Passing:** {passed_count}/{total_count} ({pass_pct:.1f}%)  ",
         f"**Paranoia Level:** PL{config.get('PARANOIA_LEVEL', '2')}  ",
-        f"**WAF Perimeter IP:** `{config.get('WAF_IP', '192.168.1.10')}`  ",
-        f"**Origin Target IP:** `{config.get('BACKEND_IP', '192.168.1.20')}:{config.get('BACKEND_PORT', '3000')}`  ",
+        f"**WAF Perimeter IP:** `{config.get('WAF_IP', '192.168.50.1')}`  ",
+        f"**Origin Target IP:** `{config.get('BACKEND_IP', '10.0.0.2')}:{config.get('BACKEND_PORT', '3000')}`  ",
         "",
         "---",
         "",
@@ -440,16 +440,16 @@ def generate_forensic_markdown_report(results: List[ScenarioResult], config: Dic
 
 def main():
     parser = argparse.ArgumentParser(description="Automated Enterprise WAF, UBA & Canary Purple-Team Suite")
-    parser.add_argument("--target-waf", default="", help="Perimeter WAF URL (e.g. https://192.168.1.10)")
-    parser.add_argument("--target-backend", default="", help="Origin Backend URL (e.g. http://192.168.1.20:3000)")
-    parser.add_argument("--target-soc", default="", help="SOC Console URL (e.g. http://192.168.1.10:8443)")
+    parser.add_argument("--target-waf", default="", help="Perimeter WAF URL (e.g. https://192.168.50.1)")
+    parser.add_argument("--target-backend", default="", help="Origin Backend URL (e.g. http://10.0.0.2:3000)")
+    parser.add_argument("--target-soc", default="", help="SOC Console URL (e.g. http://192.168.50.1:8443)")
     parser.add_argument("--dry-run", action="store_true", help="Simulate execution without live network requests")
     args = parser.parse_args()
 
     config = load_env_config()
-    waf_url = args.target_waf or f"https://{config.get('WAF_IP', '192.168.50.10')}"
-    backend_url = args.target_backend or f"http://{config.get('BACKEND_IP', '192.168.50.1')}:{config.get('BACKEND_PORT', '3000')}"
-    soc_url = args.target_soc or f"http://{config.get('WAF_IP', '192.168.50.10')}:{config.get('SOC_PORT', '8443')}"
+    waf_url = args.target_waf or f"https://{config.get('WAF_IP', '192.168.50.1')}"
+    backend_url = args.target_backend or f"http://{config.get('BACKEND_IP', '10.0.0.2')}:{config.get('BACKEND_PORT', '3000')}"
+    soc_url = args.target_soc or f"http://{config.get('WAF_IP', '192.168.50.1')}:{config.get('SOC_PORT', '8443')}"
 
     script_dir = Path(__file__).resolve().parent
     report_file = script_dir.parent / "reports" / "waf-uba-forensic-report.md"

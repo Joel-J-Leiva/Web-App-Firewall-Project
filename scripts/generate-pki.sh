@@ -51,7 +51,7 @@ fi
 
 # Extract variables from .env
 WAF_IP="$(grep -E '^WAF_IP=' "${ENV_FILE}" | cut -d '=' -f2- | tr -d ' "''' || true)"
-WAF_IP="${WAF_IP:-192.168.50.10}"
+WAF_IP="${WAF_IP:-192.168.50.1}"
 
 MTLS_CLIENT_PASSWORD="$(grep -E '^MTLS_CLIENT_PASSWORD=' "${ENV_FILE}" | cut -d '=' -f2- | tr -d ' "''' || true)"
 MTLS_CLIENT_PASSWORD="${MTLS_CLIENT_PASSWORD:-wafclass}"
