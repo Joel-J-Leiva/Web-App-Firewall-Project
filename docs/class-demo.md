@@ -5,7 +5,7 @@ A 12–15 minute live walkthrough. Each step lists **what to run**, **what the c
 - **Pi (WAF gateway):** `192.168.50.1` (Wi-Fi AP `WAF-Lab-Net`), wired `10.0.0.1`
 - **Backend laptop (OWASP Juice Shop + Origin Guard):** `10.0.0.2:3000`, wired only
 - **Presenter laptop (Windows):** joined to `WAF-Lab-Net`, e.g. `192.168.50.146`
-- **SOC dashboard:** `http://192.168.50.1:8443`
+- **SOC dashboard:** `http://localhost:8443` through an SSH tunnel. It isn't published on the hotspot, so classmates can't ban you or switch off the WAF.
 
 > In Windows PowerShell, `curl` is an alias for `Invoke-WebRequest`. Type **`curl.exe`** for every command below.
 
@@ -56,8 +56,19 @@ scp pi5@192.168.50.1:Web-App-Firewall-Project/waf/certs/rootCA.crt C:\Users\joel
 ```
 Also copy the updated `scripts/purple-team-suite.py` from this repo to `C:\Users\joell\waf-lab\scripts\`.
 
-### A6. Open these before you start
-1. Browser tab: `http://192.168.50.1:8443` (SOC dashboard)
+### A6. Open the SOC tunnel and get the admin token
+The dashboard only listens on the Pi's loopback. In a PowerShell window you keep open for the whole demo:
+```powershell
+ssh -L 8443:localhost:8443 pi5@192.168.50.1
+```
+In that SSH session, print the admin token. The dashboard asks for it the first time you click an attack, ban or mode button:
+```bash
+grep SOC_ADMIN_TOKEN ~/Web-App-Firewall-Project/.env
+```
+Paste it once per browser tab. Don't show it on the projector.
+
+### A7. Open these before you start
+1. Browser tab: `http://localhost:8443` (SOC dashboard, through the tunnel)
 2. Browser tab: `https://192.168.50.1/` (Juice Shop through the WAF; accept the self-signed cert)
 3. PowerShell in `C:\Users\joell\waf-lab`
 4. SSH session to the Pi in `~/Web-App-Firewall-Project/waf`
@@ -126,6 +137,7 @@ curl.exe -k -s -o NUL -w "%{http_code}`n" -H "Authorization: Bearer AKIA_CANARY_
 ```
 **Expect:** `403` (rule 20006 canary tripwire) and a CRITICAL event in the dashboard.
 **Say:** "Nobody legitimate has this key, so this is a guaranteed true positive. A normal attacker IP is escalated straight to a kernel-level drop. My laptop is on the exempt list so I don't lock myself out."
+*After this step your laptop is PoW-gated. Browser pages show the challenge (solve it), and curl gets `302`. That's expected and sets up step 9.*
 
 To show the kernel drop for real, click **🍯 Honeypot Canary** in the dashboard's Attack Launcher (the attack comes from the SOC container), then on the Pi:
 ```bash
@@ -147,6 +159,7 @@ curl -s -o /dev/null -w "direct to origin: %{http_code}\n" http://10.0.0.2:3000/
 **Expect:** `403`. **Say:** "The app only accepts requests carrying a secret header that only the WAF adds, and the backend firewall only accepts the Pi. Skipping the WAF gets you nothing."
 
 ### 11. Automated purple-team run (1–2 min, finale)
+First run `./scripts/reset-demo.sh` in the Pi SSH session. Steps 8–9 left your laptop PoW-gated, which would turn the suite's `403`s into `302`s. The SOC tunnel stays up. If the dashboard stalls, refresh it once the SOC console has restarted.
 ```powershell
 cd C:\Users\joell\waf-lab
 python scripts\purple-team-suite.py
@@ -165,6 +178,8 @@ python scripts\purple-team-suite.py
 | SSH drops with "Connection reset" | Your laptop got kernel-dropped | From another device or the Pi console: `sudo nft flush set inet waf_defense blackhole_ipv4`, and add your IP to `UBA_EXEMPT_IPS` |
 | Every page redirects to `/__waf_challenge` | Your IP is PoW-gated | Solve it in the browser, or run `reset-demo.sh` |
 | Homepage `502` | Backend laptop / Juice Shop is down | On the backend: `cd backend && docker compose up -d`, then check the cable |
-| `403` on everything | Your IP got L7-banned, or the 4xx velocity rule fired | Wait 60 s, or run `reset-demo.sh` |
+| `403` on everything | Your IP got L7-banned, or the 404-velocity rule fired (more than 10 404s/min) | Wait 60 s, or run `reset-demo.sh` |
+| Dashboard buttons say "token rejected" / 503 | Wrong token, or `SOC_ADMIN_TOKEN` missing from `.env` | `grep SOC_ADMIN_TOKEN .env`. If it's empty, re-run `waf/setup.sh` |
+| `http://localhost:8443` won't load | SSH tunnel closed | Re-run `ssh -L 8443:localhost:8443 pi5@192.168.50.1` |
 
 Quick health check: `docker exec perimeter-waf nginx -t`

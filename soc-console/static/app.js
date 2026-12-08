@@ -382,16 +382,56 @@ function renderEventsTable() {
 }
 
 // -----------------------------------------------------------------------------
+// Admin Token (required by POST /api/ban, /api/mode, /api/demo/attack)
+// -----------------------------------------------------------------------------
+const SOC_TOKEN_KEY = "socAdminToken";
+
+function readStoredToken() {
+  try { return sessionStorage.getItem(SOC_TOKEN_KEY) || ""; } catch (e) { return ""; }
+}
+
+function storeToken(value) {
+  try {
+    if (value) sessionStorage.setItem(SOC_TOKEN_KEY, value);
+    else sessionStorage.removeItem(SOC_TOKEN_KEY);
+  } catch (e) { /* storage unavailable: token is asked for again next time */ }
+}
+
+let socAdminToken = readStoredToken();
+
+function askForToken() {
+  const entered = window.prompt("SOC admin token (SOC_ADMIN_TOKEN in the Pi's .env):", "");
+  socAdminToken = (entered || "").trim();
+  storeToken(socAdminToken);
+  return socAdminToken;
+}
+
+// POST JSON to an admin endpoint; asks for the token once more if it is rejected.
+async function adminPost(url, payload) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!socAdminToken && !askForToken()) {
+      return new Response(null, { status: 401 });
+    }
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-SOC-Token": socAdminToken },
+      body: JSON.stringify(payload)
+    });
+    if (res.status !== 401) return res;
+    showToast("Admin token rejected.", true);
+    socAdminToken = "";
+    storeToken("");
+  }
+  return new Response(null, { status: 401 });
+}
+
+// -----------------------------------------------------------------------------
 // Interactive Action Handlers
 // -----------------------------------------------------------------------------
 async function triggerDemoAttack(scenario) {
   showToast(`Dispatching demo test: ${scenario.toUpperCase()}...`);
   try {
-    const res = await fetch("/api/demo/attack", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scenario: scenario })
-    });
+    const res = await adminPost("/api/demo/attack", { scenario: scenario });
     if (res.ok) {
       showToast(`Test ${scenario} sent! Check event stream.`);
       setTimeout(refreshAll, 1200);
@@ -406,11 +446,7 @@ async function triggerDemoAttack(scenario) {
 async function manageBanAction(ip, action) {
   showToast(`Applying ${action} to ${ip}...`);
   try {
-    const res = await fetch("/api/ban", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ip: ip, action: action })
-    });
+    const res = await adminPost("/api/ban", { ip: ip, action: action });
     if (res.ok) {
       showToast(`Success: ${ip} -> ${action}`);
       setTimeout(refreshAll, 600);
@@ -434,20 +470,18 @@ async function toggleWafMode() {
   const newMode = wafMode === "BLOCKING" ? "DETECTION_ONLY" : "BLOCKING";
   showToast(`Switching WAF Mode to ${newMode}...`);
   try {
-    const res = await fetch("/api/mode", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: newMode })
-    });
-    if (res.ok) {
-      wafMode = newMode;
-      const btn = document.getElementById("btnWafMode");
-      if (btn) {
-        btn.textContent = `MODE: ${wafMode}`;
-        btn.style.color = wafMode === "BLOCKING" ? "var(--alert-red)" : "var(--alert-yellow)";
-      }
-      showToast(`WAF Engine is now in ${wafMode} mode.`);
+    const res = await adminPost("/api/mode", { mode: newMode });
+    if (!res.ok) {
+      showToast("WAF mode change was rejected.", true);
+      return;
     }
+    wafMode = newMode;
+    const btn = document.getElementById("btnWafMode");
+    if (btn) {
+      btn.textContent = `MODE: ${wafMode}`;
+      btn.style.color = wafMode === "BLOCKING" ? "var(--alert-red)" : "var(--alert-yellow)";
+    }
+    showToast(`WAF Engine is now in ${wafMode} mode.`);
   } catch (err) {
     showToast("Failed to switch WAF mode.", true);
   }

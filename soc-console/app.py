@@ -39,7 +39,7 @@ import urllib.parse
 import urllib.request
 
 import docker
-from fastapi import BackgroundTasks, FastAPI, Form, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, Form, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -142,6 +142,20 @@ UBA_KERNEL_DROP_THRESHOLD = float(os.getenv("UBA_KERNEL_DROP_THRESHOLD", "95"))
 COOKIE_HMAC_SECRET = os.getenv("COOKIE_HMAC_SECRET", "super_secret_cookie_hmac_waf_lab_2026")
 ORIGIN_SHARED_SECRET = os.getenv("ORIGIN_SHARED_SECRET", "")
 WAF_CONTAINER_NAME = os.getenv("WAF_CONTAINER_NAME", "perimeter-waf")
+SOC_ADMIN_TOKEN = os.getenv("SOC_ADMIN_TOKEN", "").strip()
+_PLACEHOLDER_TOKEN = "replace_with_64_char_random_hex_token"
+
+
+def require_admin_token(x_soc_token: str = Header(default="")) -> None:
+    """Gate state-changing endpoints (ban, mode, demo attacks) behind SOC_ADMIN_TOKEN.
+
+    Fails closed: if no real token is configured, every admin call is refused,
+    so a missing .env entry can never leave the WAF controls open.
+    """
+    if not SOC_ADMIN_TOKEN or SOC_ADMIN_TOKEN == _PLACEHOLDER_TOKEN:
+        raise HTTPException(status_code=503, detail="SOC_ADMIN_TOKEN is not configured on the server.")
+    if not hmac.compare_digest(x_soc_token.encode("utf-8"), SOC_ADMIN_TOKEN.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Missing or invalid X-SOC-Token.")
 
 # Global Event Queue for Server-Sent Events (SSE)
 event_queue: asyncio.Queue[Dict[str, Any]] = asyncio.Queue(maxsize=1000)
@@ -446,7 +460,7 @@ class BanRequest(BaseModel):
     reason: Optional[str] = "Manual Analyst Action"
 
 
-@app.post("/api/ban")
+@app.post("/api/ban", dependencies=[Depends(require_admin_token)])
 async def manage_ban(req: BanRequest):
     ip = req.ip.strip()
     try:
@@ -494,7 +508,7 @@ class ModeRequest(BaseModel):
     mode: str  # BLOCKING or DETECTION_ONLY
 
 
-@app.post("/api/mode")
+@app.post("/api/mode", dependencies=[Depends(require_admin_token)])
 async def toggle_mode(req: ModeRequest):
     """Toggle ModSecurity engine between Blocking and Detection-Only."""
     mode = req.mode.upper()
@@ -552,7 +566,7 @@ def _demo_request(path: str, headers: Optional[Dict[str, str]] = None, timeout: 
         conn.close()
 
 
-@app.post("/api/demo/attack")
+@app.post("/api/demo/attack", dependencies=[Depends(require_admin_token)])
 async def trigger_demo_attack(req: AttackRequest, background_tasks: BackgroundTasks):
     """Trigger a demonstration attack against the local WAF perimeter."""
     scenario = req.scenario.lower()

@@ -65,7 +65,10 @@ services:
     env_file:
       - ../.env
     ports:
-      - "${SOC_PORT:-8443}:8000"
+      # Loopback-only by default: the console controls the WAF (ban, mode,
+      # docker.sock), so hotspot clients must not reach it. Open it with
+      # `ssh -L 8443:localhost:8443 pi5@<WAF_IP>` and browse http://localhost:8443.
+      - "${SOC_BIND:-127.0.0.1}:${SOC_PORT:-8443}:8000"
     pid: "host"
     cap_add:
       - NET_ADMIN
@@ -83,6 +86,7 @@ services:
       - COOKIE_HMAC_SECRET=${COOKIE_HMAC_SECRET}
       - WAF_CONTAINER_NAME=perimeter-waf
       - UBA_EXEMPT_IPS=${UBA_EXEMPT_IPS:-}
+      - SOC_ADMIN_TOKEN=${SOC_ADMIN_TOKEN:-}
     volumes:
       - ./logs:/app/logs:rw
       - nginx_uba_logs:/app/nginx_logs:ro

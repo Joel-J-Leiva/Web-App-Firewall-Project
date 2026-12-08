@@ -491,9 +491,11 @@ class UBAEngine:
             profile.asset_requests.append(now)
 
         # ----------------------------------------------------------------------
-        # Heuristic 5: High 4xx Reconnaissance Velocity (UBA-02)
+        # Heuristic 5: High 404 Reconnaissance Velocity (UBA-02)
+        # Only 404s signal path enumeration; 401/403/429 are already-denied
+        # traffic (failed logins, WAF blocks) and would double-count attackers.
         # ----------------------------------------------------------------------
-        if 400 <= status <= 499:
+        if status == 404:
             profile.err_4xx_timestamps.append(now)
             recent_4xx = [t for t in profile.err_4xx_timestamps if now - t <= 60.0]
             profile.err_4xx_count = len(recent_4xx)

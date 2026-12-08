@@ -292,7 +292,7 @@ chmod +x setup.sh
 ./setup.sh
 ```
 - HTTPS WAF Gateway: `https://192.168.50.1/`
-- Real-Time SOC Console: `http://192.168.50.1:8443/`
+- Real-Time SOC Console (loopback-only): `ssh -L 8443:localhost:8443 pi5@192.168.50.1`, then `http://localhost:8443/`. Write actions need `SOC_ADMIN_TOKEN` from `.env`.
 
 ### Phase 4: Run Automated 20-Scenario Purple-Team Suite
 Connect your testing/presentation laptop to the `WAF-Lab-Net` Wi-Fi hotspot (`waflab2026`), then run:
@@ -348,7 +348,7 @@ To access protected zero-trust routes (`/administration`) in a web browser witho
 
 | Time | Action | What to Explain to the Audience |
 | :---: | :--- | :--- |
-| **0:00 - 1:00** | Open Dashboard (`http://192.168.50.1:8443`) | Point out the air-gapped local design, native Canvas chart, Raspberry Pi hardware bar (< 650MB RAM), and live SSE stream. |
+| **0:00 - 1:00** | Open Dashboard (`http://localhost:8443` via SSH tunnel) | Point out the air-gapped local design, native Canvas chart, Raspberry Pi hardware bar (< 650MB RAM), and live SSE stream. |
 | **1:00 - 2:00** | Click **💥 SQL Injection** in Attack Launcher | Show immediate HTTP 403 block on the WAF. The event stream logs CRS Rule 942100, Shannon entropy, and MITRE `T1190`. |
 | **2:00 - 3:00** | Click **🍯 Honeypot Canary Theft & Tripwire** | Show honeypot trapping `/.env` with 1.5s tarpit, minting `AKIA_CANARY_*`. The attacker replays it against `/rest/user/whoami`, triggering Rule 20006 Canary Tripwire and immediate Tier-3 Kernel Drop! |
 | **3:00 - 4:00** | Click **🔍 Sequential IDOR Scan** | Show UBA detecting 6 sequential IDs, assigning score 45, and issuing Tier-1 PoW challenge. Navigate to `https://192.168.50.1/api/Users/1` in a private tab to show the browser solving the SHA-256 puzzle locally! |

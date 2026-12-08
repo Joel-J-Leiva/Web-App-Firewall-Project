@@ -86,6 +86,20 @@ else
     echo -e "${GREEN}✓ Active COOKIE_HMAC_SECRET found in .env.${NC}"
 fi
 
+# 4b. Check and Generate SOC_ADMIN_TOKEN (gates ban / mode / demo-attack APIs)
+CURRENT_ADMIN_TOKEN="$(grep -E '^SOC_ADMIN_TOKEN=' "${ENV_FILE}" | cut -d '=' -f2- | tr -d ' "''' || true)"
+if [[ -z "${CURRENT_ADMIN_TOKEN}" ]] || [[ "${CURRENT_ADMIN_TOKEN}" == "replace_with_64_char_random_hex_token" ]]; then
+    NEW_ADMIN_TOKEN="$(openssl rand -hex 32)"
+    if grep -q '^SOC_ADMIN_TOKEN=' "${ENV_FILE}"; then
+        sed -i "s|^SOC_ADMIN_TOKEN=.*|SOC_ADMIN_TOKEN=${NEW_ADMIN_TOKEN}|" "${ENV_FILE}"
+    else
+        echo "SOC_ADMIN_TOKEN=${NEW_ADMIN_TOKEN}" >> "${ENV_FILE}"
+    fi
+    echo -e "${GREEN}✓ Generated SOC_ADMIN_TOKEN in .env (view it with: grep SOC_ADMIN_TOKEN .env)${NC}"
+else
+    echo -e "${GREEN}✓ Active SOC_ADMIN_TOKEN found in .env.${NC}"
+fi
+
 # 5. Prepare Certificates Directory
 mkdir -p "${CERTS_DIR}"
 chmod 700 "${CERTS_DIR}"

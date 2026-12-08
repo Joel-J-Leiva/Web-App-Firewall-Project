@@ -169,5 +169,5 @@ fi
 
 echo -e "\n${GREEN}${BOLD}✓ Perimeter Gateway deployment successful!${NC}"
 echo -e "  - HTTPS WAF Gateway:     ${BOLD}https://${WAF_IP:-192.168.50.1}:${SSL_PORT:-443}/${NC}"
-echo -e "  - Local SOC Dashboard:   ${BOLD}http://${WAF_IP:-192.168.50.1}:${SOC_PORT:-8443}/${NC}"
+echo -e "  - Local SOC Dashboard:   ${BOLD}ssh -L ${SOC_PORT:-8443}:localhost:${SOC_PORT:-8443} pi5@${WAF_IP:-192.168.50.1}${NC}  then  ${BOLD}http://localhost:${SOC_PORT:-8443}/${NC} (bound to ${SOC_BIND:-127.0.0.1})"
 echo -e "  - Proof-of-Work Gate:    ${BOLD}http://${WAF_IP:-192.168.50.1}/__waf_challenge${NC}"
