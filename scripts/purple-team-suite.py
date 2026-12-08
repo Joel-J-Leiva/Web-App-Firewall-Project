@@ -256,8 +256,10 @@ def run_purple_team_suite(
                 passed = False
                 details = f"FAILED: Origin allowed bypass! HTTP {c}"
         elif mode == "BURST_POST":
-            # Send 6 rapid login attempts
-            for i in range(6):
+            # Rule 20003 denies once more than 5 prior attempts are counted, so the
+            # 7th request is the first that can be throttled. Allow headroom for
+            # counters split across nginx worker processes.
+            for i in range(15):
                 c, h, b = execute_http_request(url, method="POST", headers=hdrs, data=body, ssl_context=target_ctx, timeout=3.0)
                 actual_code = c
                 if c == 429:
@@ -277,7 +279,9 @@ def run_purple_team_suite(
 
             # Step B: Replay stolen canary against production endpoint
             replay_url = f"{target_waf}/rest/user/whoami"
-            time.sleep(1.0)
+            # The SOC canary watcher polls every 2s, then reloads nginx; wait for
+            # the freshly minted token to reach Rule 20006 before replaying it.
+            time.sleep(4.0)
             c2, h2, b2 = execute_http_request(
                 replay_url,
                 method="GET",
@@ -439,6 +443,11 @@ def generate_forensic_markdown_report(results: List[ScenarioResult], config: Dic
 
 
 def main():
+    # Windows consoles default to cp1252, which can't print the report's ✓ marks.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
     parser = argparse.ArgumentParser(description="Automated Enterprise WAF, UBA & Canary Purple-Team Suite")
     parser.add_argument("--target-waf", default="", help="Perimeter WAF URL (e.g. https://192.168.50.1)")
     parser.add_argument("--target-backend", default="", help="Origin Backend URL (e.g. http://10.0.0.2:3000)")
@@ -463,6 +472,8 @@ def main():
         if c == 0:
             print(f"{Colorizer().red('[ERROR] Live perimeter WAF at ' + waf_url + ' is unreachable (connection refused or timeout).')}")
             print("Please ensure the WAF stack is running on the Raspberry Pi host (cd waf && ./setup.sh).")
+            print("If it was up before, an earlier run may have kernel-dropped this machine's IP:")
+            print("  on the Pi run ./scripts/reset-demo.sh, and add this IP to UBA_EXEMPT_IPS in .env.")
             print("To run specification logic verification without live containers, pass the flag: --dry-run")
             sys.exit(2)
 

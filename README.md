@@ -344,6 +344,8 @@ To access protected zero-trust routes (`/administration`) in a web browser witho
 
 ## 8. 5-Minute Live Presentation & Classroom Demo Script
 
+> Full step-by-step class walkthrough, with pre-flight checks and troubleshooting: [docs/class-demo.md](docs/class-demo.md). Set `UBA_EXEMPT_IPS` to your presenter laptop's IP first so the demo can't kernel-drop your own SSH session.
+
 | Time | Action | What to Explain to the Audience |
 | :---: | :--- | :--- |
 | **0:00 - 1:00** | Open Dashboard (`http://192.168.50.1:8443`) | Point out the air-gapped local design, native Canvas chart, Raspberry Pi hardware bar (< 650MB RAM), and live SSE stream. |
@@ -415,11 +417,12 @@ ls -lh /dev/shm/waf_pcaps/
 
 ### Reset All Active Bans & Dynamic Canaries
 ```bash
-# Empty dynamic rule files
-echo "" > waf/rules/threat-intel-ips.txt
-echo "" > waf/rules/pow-challenge-ips.txt
-echo "" > waf/rules/canary-tokens.txt
+# Restores seed rule lists, flushes the nftables blackhole, recreates the WAF
+./scripts/reset-demo.sh
+```
+Rule lists must contain **only** bare IPs/CIDRs (full-line `#` comments are fine). An inline `IP # note` entry, or an unreadable `server.key`/`audit.log` for the container's `nginx` user (uid 101), makes nginx exit at startup, so `perimeter-waf` shows `Restarting (1)`.
 
-# Reload WAF Nginx engine
-docker exec perimeter-waf nginx -s reload
+### WAF Container Stuck in `Restarting`
+```bash
+docker logs --tail 30 perimeter-waf   # the [emerg] line names the bad file/rule
 ```

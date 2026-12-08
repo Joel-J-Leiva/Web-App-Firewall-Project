@@ -33,7 +33,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional, Set
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -168,6 +168,7 @@ uba_engine = UBAEngine(
     kernel_drop_threshold=UBA_KERNEL_DROP_THRESHOLD,
     waf_container_name=WAF_CONTAINER_NAME,
     alert_callback=lambda evt: None,
+    exempt_ips=os.getenv("UBA_EXEMPT_IPS", ""),
 )
 
 
@@ -504,7 +505,14 @@ async def toggle_mode(req: ModeRequest):
     try:
         client = docker.from_env()
         container = client.containers.get(WAF_CONTAINER_NAME)
-        cmd = f"sed -i 's/SecRuleEngine .*/SecRuleEngine {rule_val}/g' /etc/modsecurity.d/modsecurity.conf"
+        # The image renders MODSEC_RULE_ENGINE into modsecurity-override.conf, which
+        # is included after modsecurity.conf and wins, so both files are updated.
+        cmd = [
+            "sh", "-c",
+            "for f in /etc/modsecurity.d/modsecurity.conf /etc/modsecurity.d/modsecurity-override.conf; do "
+            f"[ -f \"$f\" ] && sed -i 's/^SecRuleEngine .*/SecRuleEngine {rule_val}/' \"$f\"; "
+            "done; true",
+        ]
         res_sed = container.exec_run(cmd)
         if res_sed.exit_code != 0:
             raise HTTPException(status_code=500, detail=f"Failed to update ModSecurity config (exit code {res_sed.exit_code})")
@@ -523,26 +531,47 @@ class AttackRequest(BaseModel):
     scenario: str  # sqli, xss, canary, tls_bot, cadence, idor
 
 
+# The WAF redirects plain HTTP (port 8080) to HTTPS with a 301, so demo traffic
+# must use the internal TLS listener. The server certificate is issued for the
+# WAF_IP/waf.local, not the Docker service name, and this is lab-internal
+# container-to-container traffic, so certificate verification is disabled here.
+_DEMO_TLS_CTX = ssl.create_default_context()
+_DEMO_TLS_CTX.check_hostname = False
+_DEMO_TLS_CTX.verify_mode = ssl.CERT_NONE
+
+
+def _demo_request(path: str, headers: Optional[Dict[str, str]] = None, timeout: float = 3.0) -> int:
+    """Send one GET to the WAF's internal HTTPS listener and return the status code."""
+    conn = http.client.HTTPSConnection("perimeter-waf", 8443, timeout=timeout, context=_DEMO_TLS_CTX)
+    try:
+        conn.request("GET", path, headers=headers or {})
+        resp = conn.getresponse()
+        resp.read()
+        return resp.status
+    finally:
+        conn.close()
+
+
 @app.post("/api/demo/attack")
 async def trigger_demo_attack(req: AttackRequest, background_tasks: BackgroundTasks):
     """Trigger a demonstration attack against the local WAF perimeter."""
     scenario = req.scenario.lower()
-    allowed_scenarios = {"sqli", "xss", "canary", "cadence", "idor"}
+    allowed_scenarios = {"sqli", "xss", "canary", "tls_bot", "cadence", "idor"}
     if scenario not in allowed_scenarios:
         raise HTTPException(status_code=400, detail=f"Scenario must be one of: {sorted(list(allowed_scenarios))}")
 
     def run_attack():
         try:
             if scenario == "sqli":
-                conn = http.client.HTTPConnection("perimeter-waf", 8080, timeout=3)
-                conn.request("GET", "/rest/products/search?q=%27%20OR%201=1--")
-                conn.getresponse()
-                conn.close()
+                _demo_request("/rest/products/search?q=%27%20OR%201=1--")
             elif scenario == "xss":
-                conn = http.client.HTTPConnection("perimeter-waf", 8080, timeout=3)
-                conn.request("GET", "/rest/products/search?q=%3Cscript%3Ealert(%27WAF%27)%3C/script%3E")
-                conn.getresponse()
-                conn.close()
+                _demo_request("/rest/products/search?q=%3Cscript%3Ealert(%27WAF%27)%3C/script%3E")
+            elif scenario == "tls_bot":
+                # Desktop browser User-Agent over a scripted Python TLS stack
+                _demo_request("/", headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                                  "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+                })
             elif scenario == "canary":
                 # Probe honeypot first, grab canary, then reuse on production
                 conn_h = http.client.HTTPConnection("deception-honeypot", 9090, timeout=3)
@@ -552,28 +581,20 @@ async def trigger_demo_attack(req: AttackRequest, background_tasks: BackgroundTa
                 conn_h.close()
                 match = re.search(r"AWS_ACCESS_KEY_ID=(AKIA_CANARY_[a-f0-9]+)", content)
                 key = match.group(1) if match else "AKIA_CANARY_TEST9999"
-                time.sleep(1.0)
-                conn_w = http.client.HTTPConnection("perimeter-waf", 8080, timeout=3)
-                conn_w.request("GET", "/rest/user/whoami", headers={"Authorization": f"Bearer {key}"})
-                conn_w.getresponse()
-                conn_w.close()
+                # Give the canary watcher (2s poll) time to hot-load the token into the WAF
+                time.sleep(4.0)
+                _demo_request("/rest/user/whoami", headers={"Authorization": f"Bearer {key}"})
             elif scenario == "cadence":
                 for _ in range(10):
                     try:
-                        conn = http.client.HTTPConnection("perimeter-waf", 8080, timeout=2)
-                        conn.request("GET", "/rest/products/search?q=ping")
-                        conn.getresponse()
-                        conn.close()
+                        _demo_request("/rest/products/search?q=ping", timeout=2)
                     except Exception:
                         pass
                     time.sleep(0.10)
             elif scenario == "idor":
-                for i in range(1, 6):
+                for i in range(1, 7):
                     try:
-                        conn = http.client.HTTPConnection("perimeter-waf", 8080, timeout=2)
-                        conn.request("GET", f"/api/Users/{i}")
-                        conn.getresponse()
-                        conn.close()
+                        _demo_request(f"/api/Users/{i}", timeout=2)
                     except Exception:
                         pass
                     time.sleep(0.05)

@@ -82,6 +82,24 @@ chmod +x "${REPO_ROOT}/scripts/generate-pki.sh"
 "${REPO_ROOT}/scripts/generate-pki.sh"
 echo -e "${GREEN}✓ PKI certificates synchronized:${NC} ${CERTS_DIR}/server.crt"
 
+# The owasp/modsecurity-crs image runs nginx as the unprivileged "nginx" user
+# (uid/gid 101). Bind-mounted files keep their host ownership, so a 0600
+# server.key owned by the login user is unreadable inside the container and
+# nginx exits at startup ("cannot load certificate key ... Permission denied").
+WAF_GID=101
+grant_waf_group() {
+    # $1 = mode with group access, $2 = fallback mode if sudo is unavailable,
+    # rest = paths. Group 101 access is preferred over world access.
+    local mode="$1" fallback="$2"; shift 2
+    if sudo chgrp "${WAF_GID}" "$@" 2>/dev/null && sudo chmod "${mode}" "$@"; then
+        return 0
+    fi
+    echo -e "${YELLOW}[!] Could not chgrp to ${WAF_GID}; using mode ${fallback} on: $*${NC}"
+    chmod "${fallback}" "$@"
+}
+grant_waf_group 0640 0644 "${CERTS_DIR}/server.key"
+echo -e "${GREEN}✓ server.key readable by the WAF container (group ${WAF_GID}, mode 0640).${NC}"
+
 # Export environment variables for Compose execution
 set -a
 # shellcheck disable=SC1090
@@ -108,7 +126,13 @@ LOGS_DIR="${SCRIPT_DIR}/logs"
 mkdir -p "${LOGS_DIR}"
 chmod 775 "${LOGS_DIR}"
 touch "${LOGS_DIR}/audit.log" "${LOGS_DIR}/honeypot.log" "${LOGS_DIR}/soc_telemetry.db"
-chmod 664 "${LOGS_DIR}/audit.log" "${LOGS_DIR}/honeypot.log" "${LOGS_DIR}/soc_telemetry.db"
+chmod 664 "${LOGS_DIR}/honeypot.log" "${LOGS_DIR}/soc_telemetry.db"
+# ModSecurity (uid 101) opens audit.log for writing while nginx loads its
+# config; if it can't, nginx exits and the container restart-loops.
+grant_waf_group 0664 0666 "${LOGS_DIR}/audit.log"
+grant_waf_group 2775 0777 "${LOGS_DIR}"
+# Rule lists are read by uid 101 and rewritten by the SOC console (root).
+chmod 644 "${RULES_DIR}"/*.txt "${RULES_DIR}"/*.conf
 
 # 7. Build & Launch Containers (with offline cached-image fallback)
 echo -e "\n${BLUE}[6/6] Building and launching WAF, Honeypot & SOC Console stack...${NC}"

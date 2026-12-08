@@ -53,6 +53,31 @@ STATIC_ASSET_EXTENSIONS = (
 IDOR_REGEX = re.compile(r"/([a-zA-Z0-9_-]+)/(\d+)(?:$|\?|/)")
 
 
+def append_ip_line(target: Path, ip: str) -> None:
+    """Append one bare IP to a ModSecurity @ipMatchFromFile list.
+
+    The list must hold only addresses/CIDRs: an inline "IP # note" entry leaves
+    trailing whitespace that libmodsecurity cannot parse, and nginx then refuses
+    to start (crash-loop) or reload. Ban reasons are kept in SQLite instead.
+    """
+    with open(target, "a", encoding="utf-8") as f:
+        f.write(f"\n{ip}\n")
+
+
+def parse_exempt_networks(raw: str) -> List[ipaddress._BaseNetwork]:
+    """Parse a comma-separated IP/CIDR list (UBA_EXEMPT_IPS) into networks."""
+    networks: List[ipaddress._BaseNetwork] = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(item, strict=False))
+        except ValueError:
+            logger.warning(f"Ignoring invalid UBA_EXEMPT_IPS entry: {item!r}")
+    return networks
+
+
 def decode_jwt_sub(auth_header: Optional[str]) -> Optional[str]:
     """Extract user identity claim from sanitized auth log info or JWT Bearer header."""
     if not auth_header:
@@ -153,8 +178,12 @@ class UBAEngine:
         kernel_drop_threshold: float = 95.0,
         waf_container_name: str = "perimeter-waf",
         alert_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        exempt_ips: str = "",
     ):
         self.rules_dir = rules_dir
+        # Management/presenter IPs that automatic UBA containment must never
+        # L7-ban or kernel-drop (they are still scored, PoW-gated and CRS-blocked).
+        self.exempt_networks = parse_exempt_networks(exempt_ips)
         self.pow_threshold = pow_threshold
         self.l7_ban_threshold = l7_ban_threshold
         self.kernel_drop_threshold = kernel_drop_threshold
@@ -222,6 +251,13 @@ class UBAEngine:
                 self.entities[entity_id] = prof
             return self.entities[entity_id]
 
+    def is_exempt(self, ip: str) -> bool:
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        return any(addr in net for net in self.exempt_networks)
+
     def reload_nginx(self):
         """Reload Nginx in perimeter-waf container without dropping connections."""
         success = False
@@ -263,8 +299,7 @@ class UBAEngine:
             if ip in self.pow_challenged_ips or ip in self.banned_ips or ip in self.kernel_dropped_ips:
                 return
             try:
-                with open(self.pow_challenge_file, "a", encoding="utf-8") as f:
-                    f.write(f"\n{ip} # UBA Tier-1 PoW Challenge {datetime.now(timezone.utc).isoformat()}\n")
+                append_ip_line(self.pow_challenge_file, ip)
                 self.pow_challenged_ips.add(ip)
                 need_reload = True
                 logger.info(f"[TIER-1-POW] Enforced PoW challenge for IP: {ip}")
@@ -286,8 +321,7 @@ class UBAEngine:
             if ip in self.banned_ips:
                 return
             try:
-                with open(self.threat_intel_file, "a", encoding="utf-8") as f:
-                    f.write(f"\n{ip} # UBA Tier-2 L7 Ban: {reason} [{datetime.now(timezone.utc).isoformat()}]\n")
+                append_ip_line(self.threat_intel_file, ip)
                 self.banned_ips.add(ip)
                 self.pow_challenged_ips.discard(ip)
                 need_reload = True
@@ -349,6 +383,7 @@ class UBAEngine:
         ssl_curves = record.get("ssl_curves", "")
 
         user = decode_jwt_sub(auth)
+        exempt = self.is_exempt(ip)
         profile = self.get_or_create_profile(ip, user)
         profile.update_activity(now)
         profile.timestamps.append(now)
@@ -382,9 +417,12 @@ class UBAEngine:
             if profile.add_risk(100.0, "Canary-Lateral-Movement", now=now, cooldown=10.0):
                 anomalies_detected.append(f"CANARY_TOKEN_REUSED: Stolen token '{canary_match['token_value']}' detected!")
             mark_canary_triggered(canary_match["token_value"])
-            self.add_to_kernel_drop(ip, f"Honey-Token Lateral Movement: {canary_match['token_value']}")
-            profile.tier = "KERNEL DROP"
             trigger_capture(f"canary_{int(now)}", ip, duration_sec=5)
+            if exempt:
+                anomalies_detected.append("CONTAINMENT_SKIPPED: source IP is in UBA_EXEMPT_IPS")
+            else:
+                self.add_to_kernel_drop(ip, f"Honey-Token Lateral Movement: {canary_match['token_value']}")
+                profile.tier = "KERNEL DROP"
 
         # ----------------------------------------------------------------------
         # Heuristic 1: TLS Handshake Fingerprint Mismatch (TLS-01)
@@ -467,7 +505,13 @@ class UBAEngine:
         # Three-Tier Containment Enforcement
         # ----------------------------------------------------------------------
         score = profile.risk_score
-        if score >= self.kernel_drop_threshold:
+        if exempt:
+            # Exempt IPs may still get the self-service Tier-1 PoW gate, but are
+            # never L7-banned or kernel-dropped (which would also kill SSH).
+            if score >= self.pow_threshold and profile.tier == "CLEAR":
+                profile.tier = "POW CHALLENGE"
+                self.add_to_pow_challenge(ip)
+        elif score >= self.kernel_drop_threshold:
             if profile.tier != "KERNEL DROP":
                 profile.tier = "KERNEL DROP"
                 self.add_to_kernel_drop(ip, f"UBA Risk {score:.0f} >= {self.kernel_drop_threshold}")

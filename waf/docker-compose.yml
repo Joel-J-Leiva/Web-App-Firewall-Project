@@ -82,6 +82,7 @@ services:
       - ORIGIN_SHARED_SECRET=${ORIGIN_SHARED_SECRET}
       - COOKIE_HMAC_SECRET=${COOKIE_HMAC_SECRET}
       - WAF_CONTAINER_NAME=perimeter-waf
+      - UBA_EXEMPT_IPS=${UBA_EXEMPT_IPS:-}
     volumes:
       - ./logs:/app/logs:rw
       - nginx_uba_logs:/app/nginx_logs:ro
