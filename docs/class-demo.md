@@ -26,8 +26,8 @@ WAF-Lab-Net has no internet, so Windows keeps switching back to Wi-Fi that does.
 cd "C:\Users\joell\OneDrive\Documents\Projects\Comp Sec"
 .\scripts\laptop-demo-prep.ps1 -HomeWifi "Verizon_3L337" -SkipCerts
 ```
-At school, pass the profile name of the Wi-Fi your laptop would otherwise jump to (`netsh wlan show profiles` lists them). The script:
-- Sets that Wi-Fi to manual connect and joins WAF-Lab-Net.
+`-HomeWifi` is the network `-Restore` rejoins after class. The script:
+- Sets **every** other auto-connect Wi-Fi to manual (at school that includes `CougarNet` and `COE-WiFi-Open`) and joins WAF-Lab-Net, retrying if Windows is mid-switch.
 - Copies `mtls-demo.py` and `purple-team-suite.py` into `C:\Users\joell\waf-lab\scripts`.
 - Runs the mTLS check. It should print `no cert 403` and `with cert 200`.
 
@@ -87,7 +87,7 @@ Paste it once per browser tab. Don't show it on the projector.
 ```powershell
 .\scripts\laptop-demo-prep.ps1 -HomeWifi "Verizon_3L337" -Restore
 ```
-This restores auto-connect for your normal Wi-Fi.
+This turns auto-connect back on for every network the script set to manual, then rejoins `-HomeWifi`.
 
 ### If you ever re-run `setup.sh`
 It regenerates the client certificate. Copy the new one to the laptop:

@@ -6,8 +6,8 @@
 .DESCRIPTION
     Windows drops WAF-Lab-Net (it has no internet) and jumps back to your home
     Wi-Fi, which kills SSH sessions and tunnels. This script:
-      1. Sets your home Wi-Fi profile to manual connect (so Windows stops
-         switching to it) and joins WAF-Lab-Net.
+      1. Sets every other auto-connect Wi-Fi profile to manual (so Windows
+         stops switching away) and joins WAF-Lab-Net, retrying if needed.
       2. Copies client.crt, client.key and rootCA.crt from the Pi with ONE
          SSH password prompt (setup.sh regenerates them on every run).
       3. Checks that the certificate matches the key and is signed by the CA.
@@ -15,7 +15,8 @@
          runs the mTLS check (expect 403 without cert, 200 with it).
 
     -SkipCerts skips steps 2-3 (certs only change when the Pi runs setup.sh).
-    -Restore undoes step 1 and rejoins your home Wi-Fi.
+    -Restore sets those profiles (and -HomeWifi) back to auto connect and
+    rejoins -HomeWifi.
 
 .EXAMPLE
     .\scripts\laptop-demo-prep.ps1 -HomeWifi "Verizon_3L337"
@@ -37,11 +38,39 @@ param(
 $ErrorActionPreference = 'Stop'
 $CertFiles = 'client.crt', 'client.key', 'rootCA.crt'
 
+# Profiles this script switched from auto to manual, so -Restore can undo exactly that.
+$StateFile = Join-Path $env:LOCALAPPDATA 'waf-lab-wifi-auto-profiles.txt'
+
+function Get-CurrentWifiProfile {
+    $line = (netsh wlan show interfaces) -match '^\s+Profile\s+:' | Select-Object -First 1
+    if ($line) { return ($line -replace '^\s+Profile\s+:\s+', '').Trim() }
+    return $null
+}
+
+function Get-WifiProfileNames {
+    (netsh wlan show profiles) -match 'All User Profile\s+:' | ForEach-Object { ($_ -split ':', 2)[1].Trim() }
+}
+
 function Connect-Wifi([string]$Name) {
-    netsh wlan connect name="$Name" | Out-Null
-    for ($i = 0; $i -lt 15; $i++) {
+    # Retries because a connect issued while Windows is mid-switch can be
+    # dropped silently; netsh's own message is shown on every failed attempt.
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        if ((Get-CurrentWifiProfile) -eq $Name) { return $true }
+        $msg = (netsh wlan connect name="$Name" interface="Wi-Fi") -join ' '
+        for ($i = 0; $i -lt 10; $i++) {
+            Start-Sleep -Seconds 2
+            if ((Get-CurrentWifiProfile) -eq $Name) { return $true }
+        }
+        Write-Warning "Attempt $attempt to join '$Name' did not complete (netsh: $msg)"
+    }
+    return $false
+}
+
+function Wait-Pi {
+    # DHCP can take a few seconds after the Wi-Fi association.
+    for ($i = 0; $i -lt 10; $i++) {
+        if (Test-Connection 192.168.50.1 -Count 1 -Quiet) { return $true }
         Start-Sleep -Seconds 2
-        if ((netsh wlan show interfaces) -match "^\s+Profile\s+:\s+$([regex]::Escape($Name))\s*$") { return $true }
     }
     return $false
 }
@@ -56,18 +85,35 @@ function Find-OpenSsl {
 }
 
 if ($Restore) {
-    netsh wlan set profileparameter name="$HomeWifi" connectionmode=auto | Out-Null
+    $names = @($HomeWifi)
+    if (Test-Path $StateFile) { $names += Get-Content $StateFile }
+    foreach ($n in ($names | Where-Object { $_ } | Select-Object -Unique)) {
+        netsh wlan set profileparameter name="$n" connectionmode=auto | Out-Null
+    }
+    Remove-Item $StateFile -ErrorAction SilentlyContinue
     if (Connect-Wifi $HomeWifi) { Write-Host "Back on '$HomeWifi' (auto-connect restored)." -ForegroundColor Green }
-    else { Write-Warning "Auto-connect restored, but could not join '$HomeWifi' yet." }
+    else { Write-Warning "Auto-connect restored, but could not join '$HomeWifi' yet. Pick it from the Wi-Fi menu." }
     return
 }
 
 # --- 1. Pin the laptop to the lab hotspot ------------------------------------
-Write-Host "[1/4] Joining $LabWifi and stopping auto-switch to '$HomeWifi'..." -ForegroundColor Cyan
-netsh wlan set profileparameter name="$HomeWifi" connectionmode=manual | Out-Null
+Write-Host "[1/4] Joining $LabWifi and stopping auto-switch to other Wi-Fi..." -ForegroundColor Cyan
+# Every other auto-connect profile (not just -HomeWifi) can pull the laptop off
+# the internet-less hotspot, so set them all to manual and remember which.
+$switched = @()
+foreach ($n in Get-WifiProfileNames) {
+    if ($n -eq $LabWifi) { continue }
+    if ((netsh wlan show profile name="$n") -match 'Connection mode\s+:\s+Connect automatically') {
+        netsh wlan set profileparameter name="$n" connectionmode=manual | Out-Null
+        $switched += $n
+    }
+}
+if ($switched) { Add-Content -Path $StateFile -Value $switched; Write-Host "  set to manual connect: $($switched -join ', ')" }
 netsh wlan set profileparameter name="$LabWifi" connectionmode=auto | Out-Null
-if (-not (Connect-Wifi $LabWifi)) { throw "Could not join $LabWifi. Is the Pi powered on and the hotspot up?" }
-if (-not (Test-Connection 192.168.50.1 -Count 2 -Quiet)) { throw "Joined $LabWifi but the Pi (192.168.50.1) does not answer ping." }
+if (-not (Connect-Wifi $LabWifi)) {
+    throw "Could not join $LabWifi (see the netsh messages above). Pick it once from the Windows Wi-Fi menu, then re-run this script."
+}
+if (-not (Wait-Pi)) { throw "Joined $LabWifi but the Pi (192.168.50.1) does not answer ping. Is the Pi fully booted?" }
 $ip = (Get-NetIPAddress -InterfaceAlias 'Wi-Fi' -AddressFamily IPv4 -ErrorAction SilentlyContinue).IPAddress
 Write-Host "  On $LabWifi as $ip (this must match UBA_EXEMPT_IPS in the Pi's .env)" -ForegroundColor Green
 
