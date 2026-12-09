@@ -11,32 +11,47 @@ A 12–15 minute live walkthrough. Each step lists **what to run**, **what the c
 
 ---
 
-## Part A — Before class (do this the night before and again 15 minutes before)
+## Part A — Before class
 
-### A1. Get the fixed code onto the Pi
-```bash
+> **Don't run `waf/setup.sh` again before class.** It issues a new client certificate every time, which breaks the mTLS step until you copy it again (see the end of this part). The lab only needs `reset-demo.sh`.
+
+### A1. Power on (in this order)
+1. Backend laptop, with the Ethernet cable to the Pi. Juice Shop and the Origin Guard start on their own.
+2. Raspberry Pi. The WAF, honeypot and SOC containers start on their own, and the `WAF-Lab-Net` hotspot comes up.
+3. Wait about 2 minutes.
+
+### A2. Pin the presenter laptop to WAF-Lab-Net
+WAF-Lab-Net has no internet, so Windows keeps switching back to Wi-Fi that does. That kills SSH sessions and the dashboard tunnel ("Connection reset"). In PowerShell, from this repo:
+```powershell
+cd "C:\Users\joell\OneDrive\Documents\Projects\Comp Sec"
+.\scripts\laptop-demo-prep.ps1 -HomeWifi "Verizon_3L337" -SkipCerts
+```
+At school, pass the profile name of the Wi-Fi your laptop would otherwise jump to (`netsh wlan show profiles` lists them). The script:
+- Sets that Wi-Fi to manual connect and joins WAF-Lab-Net.
+- Copies `mtls-demo.py` and `purple-team-suite.py` into `C:\Users\joell\waf-lab\scripts`.
+- Runs the mTLS check. It should print `no cert 403` and `with cert 200`.
+
+Note the IP it prints. It must match `UBA_EXEMPT_IPS` on the Pi (A3).
+
+### A3. Reset the Pi to a clean state
+```powershell
 ssh pi5@192.168.50.1
+```
+```bash
 cd ~/Web-App-Firewall-Project
-git stash            # parks the hand-edited rule files from earlier debugging
-git pull
+grep UBA_EXEMPT_IPS .env          # must show the laptop IP from A2
+./scripts/reset-demo.sh           # must end with "perimeter-waf is running"
 ```
-
-### A2. Exempt your presenter laptop from bans
-Find your laptop's hotspot IP (`ipconfig` → Wi-Fi IPv4). Then on the Pi:
+If the IP changed, edit it and reset again:
 ```bash
-grep -q '^UBA_EXEMPT_IPS=' .env || echo 'UBA_EXEMPT_IPS=' >> .env
 sed -i 's/^UBA_EXEMPT_IPS=.*/UBA_EXEMPT_IPS=192.168.50.146/' .env   # your IP here
+./scripts/reset-demo.sh
 ```
-Without this, the canary and UBA demos **kernel-drop your own laptop**, which cuts your SSH session ("client_loop: send disconnect: Connection reset") and makes the WAF look offline. Your laptop can still get the Proof-of-Work challenge, which you just solve in the browser.
+`reset-demo.sh` restores the seed IP lists, flushes the kernel blackhole, recreates the WAF and SOC console, and prints the WAF logs if it fails to start. **Run it before every rehearsal and right before class.**
 
-### A3. Deploy and reset to a clean state
-```bash
-cd waf && ./setup.sh
-cd .. && ./scripts/reset-demo.sh
-```
-`reset-demo.sh` restores the seed IP lists, flushes the kernel blackhole, recreates the WAF, and prints the WAF logs if it fails to start. **Run it before every rehearsal and right before class.**
+Without the exemption, the canary and UBA demos **kernel-drop your own laptop**. That cuts your SSH session and makes the WAF look offline.
 
-### A4. Pre-flight check (Pi)
+### A4. Pre-flight check (on the Pi)
 ```bash
 cd ~/Web-App-Firewall-Project/waf
 docker compose ps                       # all 3 containers "Up", none "Restarting"
@@ -44,26 +59,15 @@ curl -k -s -o /dev/null -w "home %{http_code}\n" https://192.168.50.1/          
 curl -k -s -o /dev/null -w "admin %{http_code}\n" https://192.168.50.1/administration     # 403
 curl -k --cert certs/client.crt --key certs/client.key -s -o /dev/null \
      -w "admin+cert %{http_code}\n" https://192.168.50.1/administration                    # 200
+curl -s -m 5 -o /dev/null -w "origin %{http_code}\n" http://10.0.0.2:3000/                # 403
 ```
-If `home` is `502`, the WAF is up but the backend laptop isn't. Start Juice Shop on it (`cd backend && docker compose up -d`) and check the cable.
+If `home` is `504` or `502`, or `origin` is `000`, the Pi can't reach the backend:
+- Check the cable.
+- Run `nmcli -t -f NAME,DEVICE con show --active` on the Pi. It must list `waf-wired`, not `pi-internet`; fix with `sudo nmcli con up waf-wired`.
+- On the backend laptop, run `cd backend && docker compose up -d`.
 
-### A5. Pin the laptop to WAF-Lab-Net and copy the client certificate
-WAF-Lab-Net has no internet, so Windows keeps switching back to your home Wi-Fi, which kills SSH sessions and the tunnel. `setup.sh` also issues a new client certificate on every run. This script takes care of both. Run it from this repo in PowerShell, using your home Wi-Fi's profile name:
-```powershell
-.\scripts\laptop-demo-prep.ps1 -HomeWifi "Verizon_3L337"
-```
-What it does:
-- Sets your home Wi-Fi to manual connect and joins WAF-Lab-Net.
-- Copies `client.crt`, `client.key` and `rootCA.crt` into `C:\Users\joell\waf-lab\waf\certs`, with one password prompt.
-- Checks the files match and builds `client.p12` (password `wafclass`). Windows `curl.exe` can only use a `.p12` for client certificates.
-- Tests `/administration` with the certificate. It should print `HTTP 200`.
-
-After class, run it again with `-Restore` to go back to your home Wi-Fi.
-
-Also copy the updated `scripts/purple-team-suite.py` from this repo to `C:\Users\joell\waf-lab\scripts\`.
-
-### A6. Open the SOC tunnel and get the admin token
-The dashboard only listens on the Pi's loopback. In a PowerShell window you keep open for the whole demo:
+### A5. Open the SOC tunnel and get the admin token
+The dashboard only listens on the Pi's loopback. In a **separate** PowerShell window you keep open for the whole demo:
 ```powershell
 ssh -L 8443:localhost:8443 pi5@192.168.50.1
 ```
@@ -73,11 +77,24 @@ grep SOC_ADMIN_TOKEN ~/Web-App-Firewall-Project/.env
 ```
 Paste it once per browser tab. Don't show it on the projector.
 
-### A7. Open these before you start
+### A6. Open these before you start
 1. Browser tab: `http://localhost:8443` (SOC dashboard, through the tunnel)
 2. Browser tab: `https://192.168.50.1/` (Juice Shop through the WAF; accept the self-signed cert)
 3. PowerShell in `C:\Users\joell\waf-lab`
 4. SSH session to the Pi in `~/Web-App-Firewall-Project/waf`
+
+### A7. After class
+```powershell
+.\scripts\laptop-demo-prep.ps1 -HomeWifi "Verizon_3L337" -Restore
+```
+This restores auto-connect for your normal Wi-Fi.
+
+### If you ever re-run `setup.sh`
+It regenerates the client certificate. Copy the new one to the laptop:
+```powershell
+.\scripts\laptop-demo-prep.ps1 -HomeWifi "Verizon_3L337"
+```
+Without `-SkipCerts`, this asks for the Pi password once.
 
 ---
 
@@ -117,10 +134,9 @@ Click **MODE: BLOCKING** in the dashboard to switch to detection-only, then re-r
 
 ### 6. Zero-trust admin area with mutual TLS (1 min)
 ```powershell
-curl.exe -k -s -o NUL -w "no cert %{http_code}`n" https://192.168.50.1/administration
-curl.exe -k --cert-type P12 --cert "waf\certs\client.p12:wafclass" -s -o NUL -w "with cert %{http_code}`n" https://192.168.50.1/administration
+python scripts\mtls-demo.py
 ```
-(Run from `C:\Users\joell\waf-lab`. Windows `curl.exe` needs the `.p12`; it can't load `client.crt` + `client.key`.)
+(Run it from `C:\Users\joell\waf-lab`. It uses Python because Windows `curl.exe` (Schannel) fails nginx's client-certificate handshake with `SEC_E_INTERNAL_ERROR`.)
 **Expect:** `403`, then `200`. **Say:** "Passwords can be phished. Here the *device* must prove its identity with a certificate signed by our own CA during the TLS handshake. Spoofing the verification header is blocked too (rule 20002)."
 
 ### 7. Login brute force gets throttled (1 min)
@@ -187,6 +203,7 @@ python scripts\purple-team-suite.py
 | Homepage `502` | Backend laptop / Juice Shop is down | On the backend: `cd backend && docker compose up -d`, then check the cable |
 | `403` on everything | Your IP got L7-banned, or the 404-velocity rule fired (more than 10 404s/min) | Wait 60 s, or run `reset-demo.sh` |
 | Dashboard buttons say "token rejected" / 503 | Wrong token, or `SOC_ADMIN_TOKEN` missing from `.env` | `grep SOC_ADMIN_TOKEN .env`. If it's empty, re-run `waf/setup.sh` |
-| `http://localhost:8443` won't load | SSH tunnel closed | Re-run `ssh -L 8443:localhost:8443 pi5@192.168.50.1` |
+| `http://localhost:8443` won't load, or SSH keeps saying "Connection reset" | Tunnel closed, or Windows switched to another Wi-Fi | Re-run A2, then `ssh -L 8443:localhost:8443 pi5@192.168.50.1` |
+| `with cert` isn't `200` | The laptop's certificate is stale (`setup.sh` was re-run) | Run `laptop-demo-prep.ps1` without `-SkipCerts` |
 
 Quick health check: `docker exec perimeter-waf nginx -t`
