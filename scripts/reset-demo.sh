@@ -6,7 +6,7 @@
 #   IP and canary the UBA engine or honeypot added during earlier runs)
 # - Flushes the kernel nftables blackhole set (un-drops banned laptops)
 # - Recreates perimeter-waf (clears ModSecurity IP/session counters) and
-#   restarts soc-console (clears in-memory UBA risk profiles)
+#   recreates soc-console (clears in-memory UBA risk profiles, reloads .env)
 # - Waits for the WAF and prints its logs if it fails to come up
 # ==============================================================================
 
@@ -42,10 +42,11 @@ else
     echo -e "${YELLOW}[!] nftables set not present; skipping${NC}"
 fi
 
-echo "[3/4] Recreating perimeter-waf and restarting soc-console..."
+echo "[3/4] Recreating perimeter-waf and soc-console..."
 cd "${WAF_DIR}"
-"${COMPOSE[@]}" up -d --no-build --force-recreate perimeter-waf
-"${COMPOSE[@]}" restart soc-console
+# Recreate (not just restart) so edits to ../.env such as UBA_EXEMPT_IPS or
+# SOC_ADMIN_TOKEN take effect; `compose restart` keeps the old environment.
+"${COMPOSE[@]}" up -d --no-build --force-recreate perimeter-waf soc-console
 
 echo "[4/4] Waiting for the WAF to stay up..."
 sleep 8
