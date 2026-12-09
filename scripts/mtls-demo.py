@@ -30,7 +30,14 @@ def fetch_status(waf_url: str, path: str, cert: Optional[Path], key: Optional[Pa
     conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, context=ctx, timeout=10)
     try:
         conn.request("GET", path)
-        return str(conn.getresponse().status)
+        resp = conn.getresponse()
+        status = str(resp.status)
+        if status == "403":
+            # Name who blocked it: nginx's mTLS gate vs. a ModSecurity/WAF block.
+            body = resp.read(300).decode("utf-8", "replace")
+            reason = "mTLS gate" if "Zero-Trust mTLS" in body else "WAF block, not mTLS (IP rate-limited/banned?)"
+            status += f" [{reason}]"
+        return status
     except (OSError, ssl.SSLError) as exc:
         return f"error ({exc})"
     finally:
@@ -56,7 +63,7 @@ def main() -> int:
     with_cert = fetch_status(args.waf, args.path, cert, key)
     print(f"no cert   {no_cert}   (expect 403)")
     print(f"with cert {with_cert}   (expect 200)")
-    return 0 if (no_cert, with_cert) == ("403", "200") else 1
+    return 0 if no_cert.startswith("403 [mTLS") and with_cert == "200" else 1
 
 
 if __name__ == "__main__":
