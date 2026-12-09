@@ -13,6 +13,18 @@ services:
       - PORT=8080
       - SSL_PORT=8443
       - NGINX_ALWAYS_TLS_REDIRECT=on
+      # The redirect targets the published TLS port (443), not SSL_PORT (8443,
+      # which on the Pi host is the SOC console).
+      - SSL_REDIRECT_PORT=443
+      # Docker's embedded DNS; the image renders it into nginx.conf's single
+      # `resolver` so the honeypot / soc-console map targets resolve by name.
+      - RESOLVERS=127.0.0.11
+      - RESOLVER_CONFIG=valid=10s ipv6=off
+      # mTLS: the image's server block sets ssl_verify_client from SSL_VERIFY
+      # (default off, which overrides any http-level setting). "optional" asks
+      # for a client cert; /administration requires it (proxy-upstream.conf).
+      - SSL_VERIFY=optional
+      - SSL_CLIENT_CA_CERT_FILE=/etc/nginx/conf/rootCA.crt
       - PARANOIA=${PARANOIA_LEVEL:-2}
       - BLOCKING_PARANOIA=${PARANOIA_LEVEL:-2}
       - ANOMALY_INBOUND=${ANOMALY_INBOUND_THRESHOLD:-5}
