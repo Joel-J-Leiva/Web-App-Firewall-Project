@@ -106,6 +106,15 @@ set -a
 source "${ENV_FILE}"
 set +a
 
+# Without iptables, Docker relays published ports through docker-proxy and the
+# WAF sees every client as the bridge gateway (172.x): exemptions never match
+# and one ban blocks everyone. scripts/pi-fix-network.sh switches Docker to its
+# nftables backend, which keeps real client IPs.
+if ! command -v iptables >/dev/null 2>&1 && ! grep -qs '"firewall-backend": *"nftables"' /etc/docker/daemon.json; then
+    echo -e "${YELLOW}[!] Docker has no iptables and no nftables backend: the WAF will see every client as 172.x.${NC}"
+    echo -e "${YELLOW}    Fix once with: sudo ${REPO_ROOT}/scripts/pi-fix-network.sh${NC}"
+fi
+
 # 5. Initialize Host nftables Blackhole Set (if nftables is present on host)
 echo -e "\n${BLUE}[5/6] Checking host nftables hardware/kernel acceleration...${NC}"
 if command -v nft >/dev/null 2>&1; then

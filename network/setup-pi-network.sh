@@ -180,6 +180,10 @@ nmcli connection modify "${AP_SSID}" \
     802-11-wireless.channel 6 \
     802-11-wireless.powersave 2 \
     wifi-sec.key-mgmt wpa-psk \
+    wifi-sec.proto rsn \
+    wifi-sec.pairwise ccmp \
+    wifi-sec.group ccmp \
+    wifi-sec.pmf disable \
     wifi-sec.psk "${AP_PASSWORD}" \
     ipv4.method shared \
     ipv4.addresses "${WAF_IP}/24" \

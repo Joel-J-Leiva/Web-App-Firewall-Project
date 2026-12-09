@@ -199,6 +199,8 @@ python scripts\purple-team-suite.py
 | :--- | :--- | :--- |
 | All requests return `000` / suite says "unreachable" | WAF container is crash-looping, or your IP is kernel-dropped | `docker compose ps`, then `docker logs --tail 30 perimeter-waf`, then `../scripts/reset-demo.sh` |
 | SSH drops with "Connection reset" | Your laptop got kernel-dropped | From another device or the Pi console: `sudo nft flush set inet waf_defense blackhole_ipv4`, and add your IP to `UBA_EXEMPT_IPS` |
+| Dashboard shows every client as `172.18.0.1`; ban/unban hits everyone; exemption ignored | Docker relaying ports without iptables, or the hotspot's NAT rule | Once per Pi: `sudo bash scripts/pi-fix-network.sh`, then `sudo bash scripts/pi-fix-real-ip.sh`. Check with `docker exec perimeter-waf tail -n 1 /var/log/nginx/uba_access.log` |
+| Laptop drops off WAF-Lab-Net ~2.5 min after joining | Hotspot offered WPA1 | Covered by `pi-fix-network.sh` (WPA2 only); then `netsh wlan delete profile name="WAF-Lab-Net"` and rejoin |
 | Every page redirects to `/__waf_challenge` | Your IP is PoW-gated | Solve it in the browser, or run `reset-demo.sh` |
 | Homepage `502` | Backend laptop / Juice Shop is down | On the backend: `cd backend && docker compose up -d`, then check the cable |
 | `403` on everything | Your IP got L7-banned, or the 404-velocity rule fired (more than 10 404s/min) | Wait 60 s, or run `reset-demo.sh` |
