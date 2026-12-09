@@ -426,3 +426,52 @@ Rule lists must contain **only** bare IPs/CIDRs (full-line `#` comments are fine
 ```bash
 docker logs --tail 30 perimeter-waf   # the [emerg] line names the bad file/rule
 ```
+
+### Locked Out of the Pi (SSH `Connection reset`)
+If the UBA engine kernel-dropped your laptop, its Wi-Fi IP sits in `blackhole_ipv4` for 1 hour. The drop happens in `prerouting`, so SSH and ping die too. To get back in, use one of these:
+- Wait for the 1-hour timeout.
+- Power-cycle the Pi. The nftables set lives only in memory.
+- Come in over Ethernet, which uses a different source IP (see below).
+
+Once you're in, run `./scripts/reset-demo.sh`. Add your laptop to `UBA_EXEMPT_IPS` in `.env` so it can't happen again.
+
+### Updating the Pi Without Re-Configuring Networks
+The lab has no internet: `wlan0` is the hotspot and `eth0` is the 10.0.0.0/24 backhaul. There are two ways to get new commits onto the Pi.
+
+**Option A: push from the laptop over SSH (no cable, no internet).** Do this once on the laptop:
+```powershell
+git remote add pi pi5@192.168.50.1:Web-App-Firewall-Project
+```
+After that, each update is a push from the laptop:
+```powershell
+git push pi main:refs/heads/laptop-sync
+```
+Then fast-forward on the Pi:
+```bash
+cd ~/Web-App-Firewall-Project && git merge --ff-only laptop-sync
+```
+
+**Option B: share the laptop's internet over Ethernet (needs a USB-Ethernet adapter on the laptop).**
+1. Move the Pi's `eth0` cable from the backend laptop to the Windows laptop.
+2. Connect the laptop's Wi-Fi to a network with internet.
+3. In PowerShell **as Administrator**, start sharing. This turns on Windows ICS (laptop at `192.168.137.1`) and also adds `10.0.0.3`:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\network\laptop-ethernet-share.ps1 -InternetWifi "<your Wi-Fi profile>"
+   ```
+4. SSH to the Pi over the cable. This works even while the laptop's Wi-Fi IP is banned:
+   ```powershell
+   ssh pi5@10.0.0.1
+   ```
+5. On the Pi, add the `192.168.137.50` uplink and pull. `10.0.0.1` is kept, so the session stays up:
+   ```bash
+   cd ~/Web-App-Firewall-Project && sudo ./network/pi-ethernet-uplink.sh pull
+   ```
+6. While still online, rebuild and reset:
+   ```bash
+   cd waf && ./setup.sh && cd .. && ./scripts/reset-demo.sh
+   ```
+7. Return the Pi to the offline lab config:
+   ```bash
+   sudo ./network/pi-ethernet-uplink.sh off
+   ```
+8. On the laptop, run `.\network\laptop-ethernet-share.ps1 -Mode Off` to turn off ICS and rejoin `WAF-Lab-Net`. Then re-cable the Pi to the backend laptop.
