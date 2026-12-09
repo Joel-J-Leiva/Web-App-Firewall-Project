@@ -47,13 +47,19 @@ curl -k --cert certs/client.crt --key certs/client.key -s -o /dev/null \
 ```
 If `home` is `502`, the WAF is up but the backend laptop isn't. Start Juice Shop on it (`cd backend && docker compose up -d`) and check the cable.
 
-### A5. Copy the client certificate to the presenter laptop (for the mTLS step)
+### A5. Pin the laptop to WAF-Lab-Net and copy the client certificate
+WAF-Lab-Net has no internet, so Windows keeps switching back to your home Wi-Fi, which kills SSH sessions and the tunnel. `setup.sh` also issues a new client certificate on every run. This script takes care of both. Run it from this repo in PowerShell, using your home Wi-Fi's profile name:
 ```powershell
-mkdir C:\Users\joell\waf-lab\waf\certs -Force
-scp pi5@192.168.50.1:Web-App-Firewall-Project/waf/certs/client.crt C:\Users\joell\waf-lab\waf\certs\
-scp pi5@192.168.50.1:Web-App-Firewall-Project/waf/certs/client.key C:\Users\joell\waf-lab\waf\certs\
-scp pi5@192.168.50.1:Web-App-Firewall-Project/waf/certs/rootCA.crt C:\Users\joell\waf-lab\waf\certs\
+.\scripts\laptop-demo-prep.ps1 -HomeWifi "Verizon_3L337"
 ```
+What it does:
+- Sets your home Wi-Fi to manual connect and joins WAF-Lab-Net.
+- Copies `client.crt`, `client.key` and `rootCA.crt` into `C:\Users\joell\waf-lab\waf\certs`, with one password prompt.
+- Checks the files match and builds `client.p12` (password `wafclass`). Windows `curl.exe` can only use a `.p12` for client certificates.
+- Tests `/administration` with the certificate. It should print `HTTP 200`.
+
+After class, run it again with `-Restore` to go back to your home Wi-Fi.
+
 Also copy the updated `scripts/purple-team-suite.py` from this repo to `C:\Users\joell\waf-lab\scripts\`.
 
 ### A6. Open the SOC tunnel and get the admin token
@@ -112,8 +118,9 @@ Click **MODE: BLOCKING** in the dashboard to switch to detection-only, then re-r
 ### 6. Zero-trust admin area with mutual TLS (1 min)
 ```powershell
 curl.exe -k -s -o NUL -w "no cert %{http_code}`n" https://192.168.50.1/administration
-curl.exe -k --cert waf\certs\client.crt --key waf\certs\client.key -s -o NUL -w "with cert %{http_code}`n" https://192.168.50.1/administration
+curl.exe -k --cert-type P12 --cert "waf\certs\client.p12:wafclass" -s -o NUL -w "with cert %{http_code}`n" https://192.168.50.1/administration
 ```
+(Run from `C:\Users\joell\waf-lab`. Windows `curl.exe` needs the `.p12`; it can't load `client.crt` + `client.key`.)
 **Expect:** `403`, then `200`. **Say:** "Passwords can be phished. Here the *device* must prove its identity with a certificate signed by our own CA during the TLS handshake. Spoofing the verification header is blocked too (rule 20002)."
 
 ### 7. Login brute force gets throttled (1 min)
